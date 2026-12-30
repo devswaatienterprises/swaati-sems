@@ -35,6 +35,7 @@ export async function apiRequest(endpoint, method = 'GET', data = null, customHe
     method,
     headers,
     credentials: 'include',
+    ...(requestOptions.cache ? { cache: requestOptions.cache } : {}),
     ...(controller ? { signal: controller.signal } : {}),
   };
 

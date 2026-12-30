@@ -29,12 +29,22 @@ export default function EmployeesPage() {
   const {
     currentRole,
     employees,
+    employeesLoading,
+    employeesError,
+    fetchEmployees,
     addEmployee,
     updateEmployee,
     deactivateEmployee,
     reactivateEmployee,
     t,
   } = useCrm();
+
+  // Always refresh employees independently when opening this page (never depends on leads or logout/login)
+  useEffect(() => {
+    if (currentRole === 'ADMIN') {
+      fetchEmployees?.();
+    }
+  }, [currentRole, fetchEmployees]);
 
   const [searchTerm, setSearchTerm] = useState('');
   // Default status filter MUST be Active Members as per requirement
@@ -252,6 +262,20 @@ export default function EmployeesPage() {
         </div>
       </div>
 
+      {/* Error Banner with Retry (never forces logout/login) */}
+      {employeesError && (
+        <div className="mb-4 px-4 py-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center justify-between gap-3 text-xs text-rose-800">
+          <span className="font-semibold">Failed to load team members: {employeesError}</span>
+          <button
+            type="button"
+            onClick={() => fetchEmployees?.()}
+            className="px-3 py-1 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg shrink-0 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Team Members Table with Vertical Three-Dot More Menu */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-visible">
         <div className="overflow-x-auto">
@@ -406,15 +430,23 @@ export default function EmployeesPage() {
               {filteredEmployees.length === 0 && (
                 <tr>
                   <td colSpan={6} className="py-12 text-center text-slate-400">
-                    <div className="flex flex-col items-center justify-center gap-2">
-                      <Users className="w-8 h-8 text-slate-300" />
-                      <span className="font-semibold text-slate-500">{t('employees.empty.no_found', 'No team members found')}</span>
-                      <span className="text-[11px] text-slate-400">
-                        {statusFilter === 'INACTIVE'
-                          ? t('employees.filter.status_inactive', 'No deactivated members on record.')
-                          : t('employees.empty.adjust_search', 'Try adjusting your search query or status filter.')}
-                      </span>
-                    </div>
+                    {employeesLoading ? (
+                      <div className="flex flex-col items-center justify-center gap-2">
+                        <span className="font-semibold text-slate-500">Loading team members...</span>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col items-center justify-center gap-2">
+                        <Users className="w-8 h-8 text-slate-300" />
+                        <span className="font-semibold text-slate-500">{t('employees.empty.no_found', 'No team members found')}</span>
+                        <span className="text-[11px] text-slate-400">
+                          {employeesError
+                            ? 'Please click Retry above to reload team members.'
+                            : statusFilter === 'INACTIVE'
+                            ? t('employees.filter.status_inactive', 'No deactivated members on record.')
+                            : t('employees.empty.adjust_search', 'Try adjusting your search query or status filter.')}
+                        </span>
+                      </div>
+                    )}
                   </td>
                 </tr>
               )}

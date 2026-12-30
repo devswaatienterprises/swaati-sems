@@ -8,8 +8,6 @@ import { formatOfficeDateDisplay, formatDateTimeIST, getOfficeTodayDateStr } fro
 import {
   computeAttendanceIndicators,
   formatDurationHM,
-  formatLateDuration,
-  LATE_GRACE_PERIOD_MINUTES,
 } from '@/utils/attendanceIndicators';
 import { getHolidayForDate } from '@/utils/holidays';
 import {
@@ -47,6 +45,7 @@ export default function AttendancePage() {
     toggleCheckIn,
     correctAttendance,
     systemSettings,
+    refreshSettingsAndAttendance,
     holidays = [],
     hasPermission,
     t,
@@ -73,9 +72,14 @@ export default function AttendancePage() {
   });
 
   const officeStartTime = systemSettings?.officeStartTime || '10:00 AM';
+  const gracePeriodMinutes = systemSettings?.gracePeriodMinutes;
+
+  useEffect(() => {
+    refreshSettingsAndAttendance?.();
+  }, [refreshSettingsAndAttendance]);
 
   const hasOngoingSession = visibleAttendance.some((item) =>
-    computeAttendanceIndicators(item, officeStartTime, nowMs, holidays).isOngoing
+    computeAttendanceIndicators(item, officeStartTime, nowMs, holidays, gracePeriodMinutes).isOngoing
   );
 
   useEffect(() => {
@@ -97,20 +101,16 @@ export default function AttendancePage() {
 
   const presentCount = todayAttendanceRows.filter((a) => a.status === 'Present').length;
   const lateCount = todayAttendanceRows.filter(
-    (a) => a.status === 'Late' || computeAttendanceIndicators(a, officeStartTime, nowMs, holidays).isLateArrival
+    (a) =>
+      a.status === 'Late' ||
+      computeAttendanceIndicators(a, officeStartTime, nowMs, holidays, gracePeriodMinutes).isLateArrival
   ).length;
   const leaveCount = todayAttendanceRows.filter((a) => a.status === 'On Leave').length;
   const absentCount = todayAttendanceRows.filter((a) => a.status === 'Absent').length;
 
   const todayIndicators = todayAttendance
-    ? computeAttendanceIndicators(todayAttendance, officeStartTime, nowMs, holidays)
+    ? computeAttendanceIndicators(todayAttendance, officeStartTime, nowMs, holidays, gracePeriodMinutes)
     : null;
-  const graceCutoffLabel = computeAttendanceIndicators(
-    { date: todayStr, checkIn: '-', checkOut: '-' },
-    officeStartTime,
-    nowMs,
-    holidays
-  ).graceCutoffLabel;
 
   const openCorrectionModal = (record) => {
     if (!isAdmin) return;
@@ -571,10 +571,6 @@ export default function AttendancePage() {
             {t('attendance.office_start_badge', 'Configured Office Start:')}{' '}
             <strong className="text-blue-700 font-bold">{officeStartTime}</strong>
           </span>
-          <span className="text-slate-400">•</span>
-          <span className="text-slate-600">
-            {LATE_GRACE_PERIOD_MINUTES}m grace (On time by <strong className="text-slate-800">{graceCutoffLabel} IST</strong>)
-          </span>
         </div>
       </div>
 
@@ -599,7 +595,7 @@ export default function AttendancePage() {
               <>
                 <div className="text-lg font-extrabold text-slate-900 mt-1 flex items-center gap-2">
                   <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                  <span>{t('dashboard.shift_completed', 'Shift Completed • Day Closed')}</span>
+                  <span>Checked Out · {todayAttendance?.checkOut}</span>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {t('attendance.check_in', 'In')}: <strong className="text-slate-800">{todayAttendance?.checkIn}</strong> • {t('attendance.check_out', 'Out')}: <strong className="text-slate-800">{todayAttendance?.checkOut}</strong> • {t('attendance.duration', 'Duration')}:{' '}
@@ -613,7 +609,7 @@ export default function AttendancePage() {
                   <div className="flex flex-wrap items-center gap-1.5 mt-2">
                     {todayIndicators.lateStatus === 'LATE' ? (
                       <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-tight bg-yellow-100 text-yellow-900 border border-yellow-300">
-                        Late · {formatLateDuration(todayIndicators.lateDurationMinutes)}
+                        Late
                       </span>
                     ) : (
                       <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium leading-tight bg-emerald-50 text-emerald-700 border border-emerald-200/80">
@@ -627,7 +623,7 @@ export default function AttendancePage() {
               <>
                 <div className="text-lg font-extrabold text-slate-900 mt-1 flex items-center gap-2">
                   <span className="w-3 h-3 rounded-full bg-emerald-500 animate-pulse"></span>
-                  <span>{t('dashboard.checked_in_active', 'Checked In')} ({todayAttendance?.checkIn}) • {t('attendance.session_active', 'Working Session Active')}</span>
+                  <span>Checked In · {todayAttendance?.checkIn}</span>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Elapsed:{' '}
@@ -636,7 +632,7 @@ export default function AttendancePage() {
                       ? formatDurationHM(todayIndicators.actualWorkingMinutes)
                       : 'Ongoing'}
                   </strong>{' '}
-                  • Shift Start: {officeStartTime} (On time by {graceCutoffLabel} IST)
+                  • Shift Start: {officeStartTime}
                 </p>
                 <div className="flex flex-wrap items-center gap-1.5 mt-2">
                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium leading-tight bg-sky-50 text-sky-700 border border-sky-200">
@@ -645,7 +641,7 @@ export default function AttendancePage() {
                   </span>
                   {todayIndicators?.lateStatus === 'LATE' ? (
                     <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-tight bg-yellow-100 text-yellow-900 border border-yellow-300">
-                      Late · {formatLateDuration(todayIndicators.lateDurationMinutes)}
+                      Late
                     </span>
                   ) : todayIndicators?.lateStatus === 'ON_TIME' ? (
                     <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium leading-tight bg-emerald-50 text-emerald-700 border border-emerald-200/80">
@@ -661,7 +657,7 @@ export default function AttendancePage() {
                   <span>{t('dashboard.not_checked_in', 'Not Checked In Yet')}</span>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Shift Start: {systemSettings.officeStartTime || '10:00 AM'} • Record your check-in and check-out daily from here.
+                  Shift Start: {officeStartTime}
                 </p>
               </>
             )}
@@ -782,7 +778,7 @@ export default function AttendancePage() {
             </thead>
             <tbody className="divide-y divide-slate-200 font-medium text-slate-700">
               {filteredAttendance.map((item) => {
-                const indicators = computeAttendanceIndicators(item, officeStartTime, nowMs, holidays);
+                const indicators = computeAttendanceIndicators(item, officeStartTime, nowMs, holidays, gracePeriodMinutes);
                 return (
                 <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
                   <td className="py-3.5 px-4">
@@ -831,7 +827,7 @@ export default function AttendancePage() {
                   <td className="py-3.5 px-4 align-middle whitespace-nowrap">
                     {indicators.lateStatus === 'LATE' ? (
                       <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-tight bg-yellow-100 text-yellow-900 border border-yellow-300 whitespace-nowrap">
-                        Late · {formatLateDuration(indicators.lateDurationMinutes)}
+                        Late
                       </span>
                     ) : indicators.lateStatus === 'ON_TIME' ? (
                       <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium leading-tight bg-emerald-50 text-emerald-700 border border-emerald-200/80 whitespace-nowrap">

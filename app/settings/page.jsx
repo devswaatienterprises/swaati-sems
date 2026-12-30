@@ -4,6 +4,7 @@ import React, { useState, useEffect, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Shell from '@/components/Shell';
 import { useCrm } from '@/context/CrmContext';
+import { parseShiftTimeToMinutes } from '@/utils/attendanceIndicators';
 import DepartmentSettings from '@/components/settings/DepartmentSettings';
 import RoleSettings from '@/components/settings/RoleSettings';
 import SecurityActivitySettings from '@/components/settings/SecurityActivitySettings';
@@ -41,17 +42,57 @@ export default function SettingsPage() {
 
   const [activeTab, setActiveTab] = useState('profile'); // 'profile' | 'holidays' | 'departments' | 'roles' | 'timing' | 'security'
   const [officeStartTime, setOfficeStartTime] = useState(systemSettings.officeStartTime || '10:00 AM');
-  const [gracePeriod, setGracePeriod] = useState(systemSettings.gracePeriodMinutes || 15);
+  const [gracePeriod, setGracePeriod] = useState(systemSettings.gracePeriodMinutes ?? 20);
+  const [isSavingTiming, setIsSavingTiming] = useState(false);
+  const [timingError, setTimingError] = useState('');
   const [toastMessage, setToastMessage] = useState('');
 
-  const handleSaveTiming = (e) => {
+  useEffect(() => {
+    if (systemSettings?.officeStartTime) {
+      setOfficeStartTime(systemSettings.officeStartTime);
+    }
+    if (systemSettings?.gracePeriodMinutes !== undefined && systemSettings?.gracePeriodMinutes !== null) {
+      setGracePeriod(systemSettings.gracePeriodMinutes);
+    }
+  }, [systemSettings?.officeStartTime, systemSettings?.gracePeriodMinutes]);
+
+  const handleSaveTiming = async (e) => {
     e.preventDefault();
-    updateSystemSettings({
-      officeStartTime,
-      gracePeriodMinutes: parseInt(gracePeriod, 10),
-    });
-    setToastMessage('Office start time & attendance rules updated successfully!');
-    setTimeout(() => setToastMessage(''), 4000);
+    setTimingError('');
+
+    const trimmedStart = String(officeStartTime || '').trim();
+    if (!trimmedStart || parseShiftTimeToMinutes(trimmedStart, -1) < 0) {
+      setTimingError('Please enter a valid Office Start Time (e.g. 09:30 AM, 10:00 AM, or 09:30).');
+      return;
+    }
+
+    const payload = { officeStartTime: trimmedStart };
+    const savedGraceStr = String(systemSettings?.gracePeriodMinutes ?? '').trim();
+    const currentGraceStr = String(gracePeriod ?? '').trim();
+
+    if (currentGraceStr !== savedGraceStr) {
+      const parsedGrace = Number(currentGraceStr);
+      if (!Number.isFinite(parsedGrace) || parsedGrace < 0 || !Number.isInteger(parsedGrace)) {
+        setTimingError('Grace Period must be a non-negative whole number of minutes.');
+        return;
+      }
+      payload.gracePeriodMinutes = parsedGrace;
+    }
+
+    setIsSavingTiming(true);
+    try {
+      const res = await updateSystemSettings(payload);
+      if (res?.success) {
+        setToastMessage('Office start time & attendance rules updated successfully!');
+        setTimeout(() => setToastMessage(''), 4000);
+      } else {
+        setTimingError(res?.message || 'Failed to save Office Shift Timing settings.');
+      }
+    } catch (err) {
+      setTimingError(err?.message || 'Failed to save Office Shift Timing settings.');
+    } finally {
+      setIsSavingTiming(false);
+    }
   };
 
   return (
@@ -243,6 +284,11 @@ export default function SettingsPage() {
               </div>
 
               <form onSubmit={handleSaveTiming} className="space-y-4 max-w-md">
+                {timingError && (
+                  <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-semibold">
+                    {timingError}
+                  </div>
+                )}
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">{t('settings.office_start_time', 'Office Start Time')} *</label>
                   <input
@@ -260,19 +306,22 @@ export default function SettingsPage() {
                   <label className="block font-bold text-slate-700 mb-1">{t('settings.grace_period', 'Grace Period (Minutes)')}</label>
                   <input
                     type="number"
+                    min="0"
+                    step="1"
                     value={gracePeriod}
                     onChange={(e) => setGracePeriod(e.target.value)}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-bold focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
-                  <p className="text-[10px] text-slate-400 mt-1">Buffer before late flag triggers (Default: 15 mins)</p>
+                  <p className="text-[10px] text-slate-400 mt-1">Buffer before late flag triggers (Default: 20 mins)</p>
                 </div>
 
                 <button
                   type="submit"
-                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-lg shadow-sm shadow-blue-600/20 flex items-center gap-2"
+                  disabled={isSavingTiming}
+                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold rounded-lg shadow-sm shadow-blue-600/20 flex items-center gap-2 cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
-                  <span>{t('settings.save_timing', 'Save Timing Configuration')}</span>
+                  <span>{isSavingTiming ? 'Saving...' : t('settings.save_timing', 'Save Timing Configuration')}</span>
                 </button>
               </form>
             </div>

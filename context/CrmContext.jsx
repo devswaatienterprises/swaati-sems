@@ -44,6 +44,8 @@ export function CrmProvider({ children }) {
 
   // Domain State Collections (Live Database Records)
   const [employees, setEmployees] = useState([]);
+  const [employeesLoading, setEmployeesLoading] = useState(false);
+  const [employeesError, setEmployeesError] = useState(null);
   const [departments, setDepartments] = useState([]);
   const [roles, setRoles] = useState([]);
   const [attendance, setAttendance] = useState([]);
@@ -51,6 +53,8 @@ export function CrmProvider({ children }) {
   const [tasks, setTasks] = useState([]);
   const [recurringTasks, setRecurringTasks] = useState([]);
   const [leads, setLeads] = useState([]);
+  const [leadsLoading, setLeadsLoading] = useState(false);
+  const [leadsError, setLeadsError] = useState(null);
   const [products, setProducts] = useState([]);
   const [notifications, setNotifications] = useState([]);
   const [messages, setMessages] = useState([]);
@@ -58,7 +62,7 @@ export function CrmProvider({ children }) {
   const [systemSettings, setSystemSettings] = useState({
     officeStartTime: '10:00 AM',
     officeEndTime: '06:30 PM',
-    gracePeriodMinutes: 15,
+    gracePeriodMinutes: 20,
     workingDaysPerMonth: 26,
     weeklyOffs: 4,
     companyName: 'Swaati Enterprises',
@@ -151,29 +155,43 @@ export function CrmProvider({ children }) {
   );
 
   // Normalize Backend Database Models to Frontend UI Models
-  const normalizeEmployee = (emp) => ({
-    id: emp.employeeCode || emp.id,
-    realId: emp.id,
-    userId: emp.userId || emp.email?.split('@')[0],
-    name: emp.name,
-    email: emp.email,
-    mobile: emp.mobile,
-    role: emp.user?.role || (emp.department?.includes('Executive') ? 'ADMIN' : 'OPERATION_HEAD'),
-    department: emp.department,
-    designation: emp.designation,
-    status: emp.active ? 'Active' : 'Inactive',
-    joiningDate: emp.joiningDate ? emp.joiningDate.split('T')[0] : '2022-01-01',
-    reportingManager: emp.reportingManager || 'Shailendra Patil',
-    avatar: emp.avatar || emp.name?.split(' ').map((n) => n[0]).join('').toUpperCase() || 'SE',
-    idCardType: emp.documents?.[0]?.documentType || 'Aadhaar Card',
-    idCardNumber: emp.documents?.[0]?.documentNumber || '',
-    idCardFrontUrl: emp.documents?.[0]?.frontImagePath || null,
-    idCardBackUrl: emp.documents?.[0]?.backImagePath || null,
-    permissions: emp.user?.permissions?.reduce((acc, p) => {
-      acc[p.featureKey] = p.enabled;
-      return acc;
-    }, {}) || DEFAULT_PERMISSIONS,
-  });
+  const normalizeEmployee = (emp) => {
+    const rawJoining = emp?.joiningDate;
+    const joiningDate =
+      typeof rawJoining === 'string'
+        ? rawJoining.split('T')[0]
+        : rawJoining instanceof Date && !isNaN(rawJoining.getTime())
+        ? rawJoining.toISOString().split('T')[0]
+        : '2022-01-01';
+    const perms = Array.isArray(emp?.user?.permissions)
+      ? emp.user.permissions.reduce((acc, p) => {
+          if (p?.featureKey) acc[p.featureKey] = p.enabled;
+          return acc;
+        }, {})
+      : DEFAULT_PERMISSIONS;
+    const safeName = typeof emp?.name === 'string' ? emp.name : '';
+
+    return {
+      id: emp?.employeeCode || emp?.id,
+      realId: emp?.id,
+      userId: emp?.userId || emp?.email?.split('@')[0],
+      name: safeName,
+      email: emp?.email || '',
+      mobile: emp?.mobile || '',
+      role: emp?.user?.role || (emp?.department?.includes('Executive') ? 'ADMIN' : 'OPERATION_HEAD'),
+      department: emp?.department || '',
+      designation: emp?.designation || '',
+      status: emp?.active ? 'Active' : 'Inactive',
+      joiningDate,
+      reportingManager: emp?.reportingManager || 'Shailendra Patil',
+      avatar: emp?.avatar || safeName.split(' ').filter(Boolean).map((n) => n[0]).join('').toUpperCase() || 'SE',
+      idCardType: emp?.documents?.[0]?.documentType || 'Aadhaar Card',
+      idCardNumber: emp?.documents?.[0]?.documentNumber || '',
+      idCardFrontUrl: emp?.documents?.[0]?.frontImagePath || null,
+      idCardBackUrl: emp?.documents?.[0]?.backImagePath || null,
+      permissions: perms,
+    };
+  };
 
   const normalizeAttendance = (att) => ({
     id: att.id,
@@ -215,6 +233,7 @@ export function CrmProvider({ children }) {
     checkOutTimestamp: att.checkOutTimestamp || null,
     officeStartTime: att.officeStartTime || null,
     gracePeriodMinutes: typeof att.gracePeriodMinutes === 'number' ? att.gracePeriodMinutes : null,
+    graceCutoffLabel: att.graceCutoffLabel || null,
     actualWorkingMinutes: typeof att.actualWorkingMinutes === 'number' ? att.actualWorkingMinutes : null,
     actualWorkingHoursLabel: att.actualWorkingHoursLabel || null,
     isOngoing: Boolean(att.isOngoing),
@@ -426,15 +445,79 @@ export function CrmProvider({ children }) {
     isRead: !!msg.isRead,
   });
 
-  // Fetch all domain data from Backend Database
+  const isTransientApiFailure = (res) =>
+    !res?.success &&
+    (res?.status === 0 || res?.status === 429 || (typeof res?.status === 'number' && res.status >= 500));
+
+  // Independent Employee Fetcher (isolated from Leads and other modules; retries once on transient errors)
+  const fetchEmployees = useCallback(async () => {
+    setEmployeesLoading(true);
+    setEmployeesError(null);
+    try {
+      let res = await apiRequest('/employees', 'GET', null, {}, { cache: 'no-store' });
+      if (isTransientApiFailure(res)) {
+        await new Promise((r) => setTimeout(r, 800));
+        res = await apiRequest('/employees', 'GET', null, {}, { cache: 'no-store' });
+      }
+      if (res?.success && Array.isArray(res.data)) {
+        setEmployees(res.data.map(normalizeEmployee));
+        setEmployeesError(null);
+        return { success: true, data: res.data };
+      }
+      // Preserve existing valid employees state if a refresh fails transiently
+      const msg = res?.error?.message || res?.message || 'Unable to load team members.';
+      if (res?.status !== 403) {
+        setEmployeesError(msg);
+      }
+      return { success: false, status: res?.status, message: msg };
+    } catch (err) {
+      const msg = err?.message || 'Unable to load team members.';
+      setEmployeesError(msg);
+      return { success: false, message: msg };
+    } finally {
+      setEmployeesLoading(false);
+    }
+  }, []);
+
+  // Independent Leads Fetcher (isolated from Employees and other modules; retries once on transient errors)
+  const fetchLeads = useCallback(async () => {
+    setLeadsLoading(true);
+    setLeadsError(null);
+    try {
+      let res = await apiRequest('/leads', 'GET', null, {}, { cache: 'no-store' });
+      if (isTransientApiFailure(res)) {
+        await new Promise((r) => setTimeout(r, 800));
+        res = await apiRequest('/leads', 'GET', null, {}, { cache: 'no-store' });
+      }
+      if (res?.success && Array.isArray(res.data)) {
+        setLeads(res.data.map(normalizeLead));
+        setLeadsError(null);
+        return { success: true, data: res.data };
+      }
+      const msg = res?.error?.message || res?.message || 'Unable to load leads.';
+      if (res?.status !== 403) {
+        setLeadsError(msg);
+      }
+      return { success: false, status: res?.status, message: msg };
+    } catch (err) {
+      const msg = err?.message || 'Unable to load leads.';
+      setLeadsError(msg);
+      return { success: false, message: msg };
+    } finally {
+      setLeadsLoading(false);
+    }
+  }, []);
+
+  // Fetch all domain data from Backend Database (each module isolated so one failure never hides another)
   const fetchAllData = useCallback(async () => {
     try {
+      // Load employees and leads independently so neither can affect the other
       const [
-        empRes,
+        ,
+        ,
         attRes,
         leaveRes,
         taskRes,
-        leadRes,
         prodRes,
         notifRes,
         settRes,
@@ -444,14 +527,14 @@ export function CrmProvider({ children }) {
         deptRes,
         roleRes,
       ] = await Promise.all([
-        apiRequest('/employees'),
-        apiRequest('/attendance'),
+        fetchEmployees(),
+        fetchLeads(),
+        apiRequest('/attendance', 'GET', null, {}, { cache: 'no-store' }),
         apiRequest('/leaves'),
         apiRequest('/tasks'),
-        apiRequest('/leads'),
         apiRequest('/products'),
         apiRequest('/notifications'),
-        apiRequest('/settings'),
+        apiRequest('/settings', 'GET', null, {}, { cache: 'no-store' }),
         apiRequest('/audit'),
         apiRequest('/messages/conversations'),
         apiRequest('/tasks/recurring'),
@@ -465,16 +548,12 @@ export function CrmProvider({ children }) {
       if (roleRes?.success && roleRes.data) {
         setRoles(roleRes.data);
       }
-
-      if (empRes?.success && empRes.data) {
-        setEmployees(empRes.data.map(normalizeEmployee));
-      }
       if (attRes?.success && attRes.data) {
         const normalizedAtt = attRes.data.map(normalizeAttendance);
         setAttendance(normalizedAtt);
 
-        // Check if current user is checked in today
-        const todayStr = new Date().toISOString().split('T')[0];
+        // Check if current user is checked in today (Asia/Kolkata)
+        const todayStr = getOfficeTodayDateStr();
         const userAttToday = normalizedAtt.find(
           (a) => a.date === todayStr && a.checkIn && a.checkOut === '-'
         );
@@ -488,9 +567,6 @@ export function CrmProvider({ children }) {
       }
       if (recTaskRes?.success && recTaskRes.data) {
         setRecurringTasks(recTaskRes.data.map(normalizeRecurringTask));
-      }
-      if (leadRes?.success && leadRes.data) {
-        setLeads(leadRes.data.map(normalizeLead));
       }
       if (prodRes?.success && prodRes.data) {
         setProducts(prodRes.data.map(normalizeProduct));
@@ -585,7 +661,7 @@ export function CrmProvider({ children }) {
     } catch (err) {
       console.error('[CrmContext Fetch Error]:', err);
     }
-  }, []);
+  }, [fetchEmployees, fetchLeads]);
 
   // Load content translation bundle whenever locale changes
   useEffect(() => {
@@ -757,11 +833,15 @@ export function CrmProvider({ children }) {
         permissions: DEFAULT_PERMISSIONS,
       });
       setEmployees([]);
+      setEmployeesError(null);
+      setEmployeesLoading(false);
       setAttendance([]);
       setLeaves([]);
       setTasks([]);
       setRecurringTasks([]);
       setLeads([]);
+      setLeadsError(null);
+      setLeadsLoading(false);
       setProducts([]);
       setNotifications([]);
       setMessages([]);
@@ -1500,6 +1580,24 @@ export function CrmProvider({ children }) {
     );
   };
 
+  const deleteLead = async (leadId) => {
+    const res = await apiRequest(`/leads/${encodeURIComponent(leadId)}`, 'DELETE');
+    if (res?.success) {
+      // Remove locally and refresh ONLY leads — never modifies or resets employees/users
+      setLeads((prev) => prev.filter((l) => l.id !== leadId));
+      await fetchLeads();
+      return {
+        success: true,
+        data: res.data,
+        message: res.message || 'Lead deleted successfully.',
+      };
+    }
+    return {
+      success: false,
+      message: res?.error?.message || res?.message || 'Failed to delete lead.',
+    };
+  };
+
   // ----------------------------------------------------
   // PRODUCT & DOCUMENT LIBRARY (Single Source of Truth)
   // ----------------------------------------------------
@@ -1827,9 +1925,42 @@ export function CrmProvider({ children }) {
   // ----------------------------------------------------
   // SYSTEM SETTINGS (Database Persistence)
   // ----------------------------------------------------
+  const refreshSettingsAndAttendance = useCallback(async () => {
+    try {
+      const [settRes, attRes] = await Promise.all([
+        apiRequest('/settings', 'GET', null, {}, { cache: 'no-store' }),
+        apiRequest('/attendance', 'GET', null, {}, { cache: 'no-store' }),
+      ]);
+      if (settRes?.success && settRes.data) {
+        setSystemSettings((prev) => ({ ...prev, ...settRes.data }));
+        if (settRes.data.holidayCalendar) {
+          setHolidays(parseHolidayCalendar(settRes.data.holidayCalendar));
+        }
+      }
+      if (attRes?.success && attRes.data) {
+        const normalizedAtt = attRes.data.map(normalizeAttendance);
+        setAttendance(normalizedAtt);
+      }
+    } catch (err) {
+      console.error('[CrmContext refreshSettingsAndAttendance Error]:', err);
+    }
+  }, []);
+
   const updateSystemSettings = async (newSettings) => {
-    await apiRequest('/settings', 'PATCH', newSettings);
-    setSystemSettings((prev) => ({ ...prev, ...newSettings }));
+    const res = await apiRequest('/settings', 'PATCH', newSettings);
+    if (res?.success) {
+      if (res.data && typeof res.data === 'object') {
+        setSystemSettings((prev) => ({ ...prev, ...res.data }));
+      } else {
+        setSystemSettings((prev) => ({ ...prev, ...newSettings }));
+      }
+      await refreshSettingsAndAttendance();
+      return { success: true, data: res.data, message: res.message || 'Settings saved successfully' };
+    }
+    return {
+      success: false,
+      message: res?.error?.message || res?.message || 'Failed to save settings.',
+    };
   };
 
   // ----------------------------------------------------
@@ -2334,6 +2465,9 @@ export function CrmProvider({ children }) {
 
         // Domain Collections & Operations
         employees,
+        employeesLoading,
+        employeesError,
+        fetchEmployees,
         addEmployee,
         getEmployeeKycSignedUrls,
         deleteEmployeeDocument,
@@ -2382,9 +2516,13 @@ export function CrmProvider({ children }) {
         generateRecurringTasks,
 
         leads,
+        leadsLoading,
+        leadsError,
+        fetchLeads,
         addLead,
         updateLeadStatus,
         updateLead,
+        deleteLead,
 
         products,
         addProduct,
@@ -2408,6 +2546,7 @@ export function CrmProvider({ children }) {
 
         systemSettings,
         updateSystemSettings,
+        refreshSettingsAndAttendance,
         holidays,
         fetchHolidays,
         addHoliday,

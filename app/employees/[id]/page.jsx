@@ -5,6 +5,7 @@ import Link from 'next/link';
 import Shell from '@/components/Shell';
 import EmployeeModal from '@/components/EmployeeModal';
 import { useCrm } from '@/context/CrmContext';
+import { computeAttendanceIndicators } from '@/utils/attendanceIndicators';
 import {
   User,
   Mail,
@@ -42,8 +43,18 @@ export default function EmployeeProfilePage({ params }) {
     getEmployeeKycSignedUrls,
     getEmployeeActivityLogs,
     updateEmployeePermissions,
+    systemSettings,
+    holidays = [],
+    refreshSettingsAndAttendance,
     t,
   } = useCrm();
+
+  const officeStartTime = systemSettings?.officeStartTime || '10:00 AM';
+  const gracePeriodMinutes = systemSettings?.gracePeriodMinutes;
+
+  useEffect(() => {
+    refreshSettingsAndAttendance?.();
+  }, [refreshSettingsAndAttendance]);
 
   const [activeTab, setActiveTab] = useState('overview');
   const [kycLoading, setKycLoading] = useState(false);
@@ -504,23 +515,39 @@ export default function EmployeeProfilePage({ params }) {
                 <th className="py-3.5 px-4">{t('attendance.table.checkin_time', 'Check-In')}</th>
                 <th className="py-3.5 px-4">{t('attendance.table.checkout_time', 'Check-Out')}</th>
                 <th className="py-3.5 px-4">{t('attendance.table.working_duration', 'Duration')}</th>
+                <th className="py-3.5 px-4">Late Arrival</th>
                 <th className="py-3.5 px-4">{t('attendance.table.status', 'Status')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-              {empAttendance.map((a) => (
+              {empAttendance.map((a) => {
+                const indicators = computeAttendanceIndicators(a, officeStartTime, Date.now(), holidays, gracePeriodMinutes);
+                return (
                 <tr key={a.id} className="hover:bg-slate-50/80 transition-colors">
                   <td className="py-3 px-4 font-bold text-slate-900">{a.date}</td>
                   <td className="py-3 px-4 font-mono">{a.checkIn || '-'}</td>
                   <td className="py-3 px-4 font-mono">{a.checkOut || '-'}</td>
                   <td className="py-3 px-4 font-semibold text-slate-600">{a.workingHours || a.duration || '-'}</td>
+                  <td className="py-3 px-4 whitespace-nowrap">
+                    {indicators.lateStatus === 'LATE' ? (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-tight bg-yellow-100 text-yellow-900 border border-yellow-300 whitespace-nowrap">
+                        Late
+                      </span>
+                    ) : indicators.lateStatus === 'ON_TIME' ? (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium leading-tight bg-emerald-50 text-emerald-700 border border-emerald-200/80 whitespace-nowrap">
+                        On time
+                      </span>
+                    ) : (
+                      <span className="text-slate-300 text-xs font-mono">—</span>
+                    )}
+                  </td>
                   <td className="py-3 px-4">
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
                         a.status === 'Present'
                           ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                           : a.status === 'Late'
-                          ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                          ? 'bg-yellow-100 text-yellow-900 border border-yellow-300'
                           : a.status === 'Half Day'
                           ? 'bg-sky-100 text-sky-800 border border-sky-200'
                           : 'bg-rose-100 text-rose-800 border border-rose-200'
@@ -530,11 +557,12 @@ export default function EmployeeProfilePage({ params }) {
                     </span>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
 
               {empAttendance.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="py-12 text-center text-slate-400">
+                  <td colSpan={6} className="py-12 text-center text-slate-400">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <Clock className="w-8 h-8 text-slate-300" />
                       <span className="font-semibold text-slate-500">No attendance logs on record</span>

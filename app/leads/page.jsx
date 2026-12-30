@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import Shell from '@/components/Shell';
 import LeadModal from '@/components/LeadModal';
+import ConfirmModal from '@/components/ConfirmModal';
 import { useCrm } from '@/context/CrmContext';
 import {
   TrendingUp,
@@ -21,6 +22,7 @@ import {
   CheckCircle2,
   Clock,
   Edit2,
+  Trash2,
   Eye,
   ArrowUpDown,
   ArrowDown,
@@ -34,11 +36,21 @@ export default function LeadsPage() {
     currentUser,
     employees,
     leads,
+    leadsError,
+    fetchLeads,
     addLead,
     updateLeadStatus,
     updateLead,
+    deleteLead,
+    hasPermission,
     t,
   } = useCrm();
+
+  const canDeleteLead = currentRole === 'ADMIN' || hasPermission('leads.delete', 'leads');
+
+  useEffect(() => {
+    fetchLeads?.();
+  }, [fetchLeads]);
 
   // Table View is primary / default as required
   const [viewMode, setViewMode] = useState('table'); // 'table' | 'kanban'
@@ -51,6 +63,34 @@ export default function LeadsPage() {
   // Modals
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingLead, setEditingLead] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [isDeletingLead, setIsDeletingLead] = useState(false);
+  const [actionToast, setActionToast] = useState(null); // { type: 'success' | 'error', text: string }
+
+  const showActionToast = (type, text) => {
+    setActionToast({ type, text });
+    setTimeout(() => {
+      setActionToast((prev) => (prev?.text === text ? null : prev));
+    }, 4500);
+  };
+
+  const handleConfirmDeleteLead = async () => {
+    if (!deleteTarget || isDeletingLead) return;
+    setIsDeletingLead(true);
+    try {
+      const res = await deleteLead(deleteTarget.id);
+      if (res?.success) {
+        showActionToast('success', `Lead ${deleteTarget.leadCode || deleteTarget.id} deleted successfully.`);
+        setDeleteTarget(null);
+      } else {
+        showActionToast('error', res?.message || 'Failed to delete lead.');
+      }
+    } catch (err) {
+      showActionToast('error', err?.message || 'Failed to delete lead.');
+    } finally {
+      setIsDeletingLead(false);
+    }
+  };
 
   const formatCreatedDateTime = (timestamp) => {
     if (!timestamp) return { date: '-', time: '' };
@@ -217,6 +257,38 @@ export default function LeadsPage() {
         onSave={handleSaveLead}
       />
 
+      {/* Delete Lead Confirmation Modal */}
+      <ConfirmModal
+        isOpen={!!deleteTarget}
+        title={t('leads.delete_modal_title', 'Delete Lead Permanently')}
+        message={`Are you sure you want to permanently delete lead "${deleteTarget?.companyName || deleteTarget?.leadName}" (${deleteTarget?.leadCode || deleteTarget?.id})? A snapshot will be recorded in the Audit Log, and no employee/user records will be affected. This action cannot be undone.`}
+        confirmText={isDeletingLead ? 'Deleting...' : t('leads.delete_confirm_btn', 'Delete Lead')}
+        cancelText={t('common.buttons.cancel', 'Cancel')}
+        isDestructive={true}
+        onConfirm={handleConfirmDeleteLead}
+        onCancel={() => {
+          if (!isDeletingLead) setDeleteTarget(null);
+        }}
+      />
+
+      {/* Success / Error Toast */}
+      {actionToast && (
+        <div
+          className={`fixed bottom-6 right-6 z-50 px-4 py-3 rounded-xl shadow-2xl border text-xs font-semibold flex items-center gap-2 ${
+            actionToast.type === 'error'
+              ? 'bg-rose-700 text-white border-rose-500'
+              : 'bg-slate-900 text-white border-slate-700'
+          }`}
+        >
+          <CheckCircle2
+            className={`w-4 h-4 shrink-0 ${
+              actionToast.type === 'error' ? 'text-rose-200' : 'text-emerald-400'
+            }`}
+          />
+          <span>{actionToast.text}</span>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6">
         <div>
@@ -268,6 +340,20 @@ export default function LeadsPage() {
           </button>
         </div>
       </div>
+
+      {/* Error Banner with Retry */}
+      {leadsError && (
+        <div className="mb-4 px-4 py-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center justify-between gap-3 text-xs text-rose-800">
+          <span className="font-semibold">Failed to load leads: {leadsError}</span>
+          <button
+            type="button"
+            onClick={() => fetchLeads?.()}
+            className="px-3 py-1 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg shrink-0 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Filter & Search Bar */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs mb-6 flex flex-col lg:flex-row items-center justify-between gap-4">
@@ -514,14 +600,28 @@ export default function LeadsPage() {
 
                       {/* Actions */}
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <button
-                          onClick={() => handleEditLead(l)}
-                          className="px-3 py-1.5 bg-slate-100 hover:bg-purple-50 hover:text-purple-700 text-slate-700 font-bold rounded-lg text-xs transition-colors inline-flex items-center gap-1.5"
-                          title={t('leads.edit_lead', 'Edit Lead Details')}
-                        >
-                          <Edit2 className="w-3.5 h-3.5 text-slate-500" />
-                          <span>{t('common.edit', 'Edit')}</span>
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleEditLead(l)}
+                            className="px-3 py-1.5 bg-slate-100 hover:bg-purple-50 hover:text-purple-700 text-slate-700 font-bold rounded-lg text-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                            title={t('leads.edit_lead', 'Edit Lead Details')}
+                          >
+                            <Edit2 className="w-3.5 h-3.5 text-slate-500" />
+                            <span>{t('common.edit', 'Edit')}</span>
+                          </button>
+                          {canDeleteLead && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(l)}
+                              className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/80 font-bold rounded-lg text-xs transition-colors inline-flex items-center gap-1 cursor-pointer"
+                              title={t('leads.delete_lead', 'Delete Lead')}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{t('common.delete', 'Delete')}</span>
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -642,12 +742,23 @@ export default function LeadsPage() {
                         </select>
 
                         <button
+                          type="button"
                           onClick={() => handleEditLead(l)}
-                          className="p-1 text-slate-400 hover:text-purple-600 hover:bg-slate-100 rounded"
+                          className="p-1 text-slate-400 hover:text-purple-600 hover:bg-slate-100 rounded cursor-pointer"
                           title={t('leads.edit_lead', 'Edit Lead')}
                         >
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
+                        {canDeleteLead && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(l)}
+                            className="p-1 text-rose-400 hover:text-rose-700 hover:bg-rose-50 rounded cursor-pointer"
+                            title={t('leads.delete_lead', 'Delete Lead')}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}

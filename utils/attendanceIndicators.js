@@ -4,8 +4,18 @@ import { getHolidayForDate } from './holidays';
 // Working hours indicator threshold: less than 4 hours 30 minutes (270 minutes)
 export const SHORT_HOURS_THRESHOLD_MINUTES = 270;
 
-// Late arrival grace period: 20 minutes after configured office start time (Asia/Kolkata)
+// Default late arrival grace period fallback (used only if not configured in Settings)
 export const LATE_GRACE_PERIOD_MINUTES = 20;
+
+// Default office start time fallback (used only if not configured in Settings)
+export const DEFAULT_OFFICE_START_TIME = '10:00 AM';
+
+export function parseGracePeriodMinutes(raw) {
+  if (raw === null || raw === undefined || raw === '') return LATE_GRACE_PERIOD_MINUTES;
+  const parsed = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(parsed) || parsed < 0) return LATE_GRACE_PERIOD_MINUTES;
+  return Math.floor(parsed);
+}
 
 export function parseShiftTimeToMinutes(timeStr, fallbackMinutes = -1) {
   if (!timeStr || typeof timeStr !== 'string') return fallbackMinutes;
@@ -15,9 +25,12 @@ export function parseShiftTimeToMinutes(timeStr, fallbackMinutes = -1) {
     let hour = parseInt(match12[1], 10);
     const minute = parseInt(match12[2], 10);
     const meridiem = match12[3].toUpperCase();
-    if (meridiem === 'PM' && hour !== 12) hour += 12;
-    if (meridiem === 'AM' && hour === 12) hour = 0;
-    return hour * 60 + minute;
+    if (hour >= 1 && hour <= 12 && minute >= 0 && minute <= 59) {
+      if (meridiem === 'PM' && hour !== 12) hour += 12;
+      if (meridiem === 'AM' && hour === 12) hour = 0;
+      return hour * 60 + minute;
+    }
+    return fallbackMinutes;
   }
   const match24 = trimmed.match(/^(\d{1,2}):(\d{2})$/);
   if (match24) {
@@ -86,14 +99,39 @@ function buildISTDateFromTime(istDateStr, timeStr) {
   return isNaN(constructed.getTime()) ? null : constructed;
 }
 
+export function computeGraceCutoffLabel(officeStartTime = DEFAULT_OFFICE_START_TIME, gracePeriodMinutes = LATE_GRACE_PERIOD_MINUTES) {
+  const effectiveOfficeStart = String(officeStartTime || DEFAULT_OFFICE_START_TIME).trim() || DEFAULT_OFFICE_START_TIME;
+  const officeStartMinutes = parseShiftTimeToMinutes(effectiveOfficeStart, 600);
+  const effectiveGrace = parseGracePeriodMinutes(gracePeriodMinutes);
+  const cutoffTotal = (officeStartMinutes + effectiveGrace) % (24 * 60);
+  const cutoffHour24 = Math.floor(cutoffTotal / 60);
+  const cutoffMin = cutoffTotal % 60;
+  const cutoffPeriod = cutoffHour24 >= 12 ? 'PM' : 'AM';
+  const cutoffHour12 = cutoffHour24 % 12 === 0 ? 12 : cutoffHour24 % 12;
+  return `${String(cutoffHour12).padStart(2, '0')}:${String(cutoffMin).padStart(2, '0')} ${cutoffPeriod}`;
+}
+
 /**
  * Pure read-only calculation of working-hours and late-arrival indicators in Asia/Kolkata (IST).
- * Uses backend-computed timestamps when available so non-admin users never need IP/device fields.
+ * Uses live configured Settings (officeStartTime + gracePeriodMinutes) as the single source of truth.
  * Never mutates records and has zero connection to payroll/salary logic.
  */
-export function computeAttendanceIndicators(record, configuredOfficeStartTime = '10:00 AM', nowMs = Date.now(), holidays = null) {
-  const effectiveOfficeStart = record?.officeStartTime || configuredOfficeStartTime || '10:00 AM';
+export function computeAttendanceIndicators(
+  record,
+  configuredOfficeStartTime,
+  nowMs = Date.now(),
+  holidays = null,
+  configuredGracePeriodMinutes = null
+) {
+  const effectiveOfficeStart =
+    String(configuredOfficeStartTime || record?.officeStartTime || DEFAULT_OFFICE_START_TIME).trim() ||
+    DEFAULT_OFFICE_START_TIME;
   const officeStartMinutes = parseShiftTimeToMinutes(effectiveOfficeStart, 600);
+  const effectiveGraceMinutes = parseGracePeriodMinutes(
+    configuredGracePeriodMinutes !== null && configuredGracePeriodMinutes !== undefined && configuredGracePeriodMinutes !== ''
+      ? configuredGracePeriodMinutes
+      : record?.gracePeriodMinutes
+  );
   const now = new Date(nowMs);
   const todayIST = getOfficeTodayDateStr(now);
   const attDateStr = typeof record?.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(record.date)
@@ -124,7 +162,7 @@ export function computeAttendanceIndicators(record, configuredOfficeStartTime = 
         : buildISTDateFromTime(attDateStr, checkOutRaw))
     : null;
 
-  // Late arrival indicator (20-minute grace period, Asia/Kolkata, Sunday & registered holidays exempted)
+  // Late arrival indicator (configured office start + configured grace period, Asia/Kolkata, Sunday & registered holidays exempted)
   let lateStatus = null;
   let isLateArrival = false;
   let lateDurationMinutes = 0;
@@ -149,7 +187,7 @@ export function computeAttendanceIndicators(record, configuredOfficeStartTime = 
 
     if (checkInMinutesIST !== null) {
       const diff = checkInMinutesIST - officeStartMinutes;
-      if (!isSunday && !isHolidayRecord && diff > LATE_GRACE_PERIOD_MINUTES) {
+      if (!isSunday && !isHolidayRecord && diff > effectiveGraceMinutes) {
         isLateArrival = true;
         lateDurationMinutes = diff;
         lateStatus = 'LATE';
@@ -195,17 +233,12 @@ export function computeAttendanceIndicators(record, configuredOfficeStartTime = 
     actualWorkingMinutes !== null &&
     actualWorkingMinutes < SHORT_HOURS_THRESHOLD_MINUTES;
 
-  // Late cutoff label (e.g. "10:20 AM") in Asia/Kolkata
-  const cutoffTotal = (officeStartMinutes + LATE_GRACE_PERIOD_MINUTES) % (24 * 60);
-  const cutoffHour24 = Math.floor(cutoffTotal / 60);
-  const cutoffMin = cutoffTotal % 60;
-  const cutoffPeriod = cutoffHour24 >= 12 ? 'PM' : 'AM';
-  const cutoffHour12 = cutoffHour24 % 12 === 0 ? 12 : cutoffHour24 % 12;
-  const graceCutoffLabel = `${String(cutoffHour12).padStart(2, '0')}:${String(cutoffMin).padStart(2, '0')} ${cutoffPeriod}`;
+  // Late cutoff label computed dynamically as configured office start + configured grace period in Asia/Kolkata
+  const graceCutoffLabel = computeGraceCutoffLabel(effectiveOfficeStart, effectiveGraceMinutes);
 
   return {
     officeStartTime: effectiveOfficeStart,
-    gracePeriodMinutes: LATE_GRACE_PERIOD_MINUTES,
+    gracePeriodMinutes: effectiveGraceMinutes,
     graceCutoffLabel,
     actualWorkingMinutes,
     actualWorkingHoursLabel,

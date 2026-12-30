@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import Shell from '@/components/Shell';
 import { useCrm } from '@/context/CrmContext';
 import Link from 'next/link';
@@ -10,6 +10,7 @@ import TaskModal from '@/components/TaskModal';
 import LeadModal from '@/components/LeadModal';
 import LeaveModal from '@/components/LeaveModal';
 import { formatOfficeDateDisplay, getOfficeTodayDateStr } from '@/utils/timezone';
+import { computeAttendanceIndicators } from '@/utils/attendanceIndicators';
 import { formatHolidayDateDisplay, getUpcomingHolidays } from '@/utils/holidays';
 import {
   Users,
@@ -56,9 +57,18 @@ export default function DashboardPage() {
     addTask,
     addLead,
     applyLeave,
+    systemSettings,
+    refreshSettingsAndAttendance,
     hasPermission,
     t,
   } = useCrm();
+
+  useEffect(() => {
+    refreshSettingsAndAttendance?.();
+  }, [refreshSettingsAndAttendance]);
+
+  const officeStartTime = systemSettings?.officeStartTime || '10:00 AM';
+  const gracePeriodMinutes = systemSettings?.gracePeriodMinutes;
 
   const [isEmployeeModalOpen, setIsEmployeeModalOpen] = useState(false);
   const upcomingHolidays = getUpcomingHolidays(holidays, 5);
@@ -80,7 +90,11 @@ export default function DashboardPage() {
   const presentToday = todayAttendanceRows.filter(
     (a) => a.status === 'Present' || a.status === 'Late' || a.status === 'Half Day'
   ).length;
-  const lateToday = todayAttendanceRows.filter((a) => a.status === 'Late' || a.isLate).length;
+  const lateToday = todayAttendanceRows.filter(
+    (a) =>
+      a.status === 'Late' ||
+      computeAttendanceIndicators(a, officeStartTime, Date.now(), holidays, gracePeriodMinutes).isLateArrival
+  ).length;
   const onLeaveToday = todayAttendanceRows.filter((a) => a.status === 'On Leave').length;
   // SAFEGUARD: Count only explicit Absent records — never mark someone absent solely due to missing record
   const absentToday = todayAttendanceRows.filter((a) => a.status === 'Absent').length;
@@ -153,7 +167,7 @@ export default function DashboardPage() {
               <>
                 <div className="text-lg font-bold text-slate-900 mt-1 flex items-center gap-2">
                   <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                  <span>{t('dashboard.shift_completed', 'Shift Completed • Day Closed')}</span>
+                  <span>Checked Out · {todayAttendance?.checkOut}</span>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {t('attendance.check_in', 'In')}: <strong className="text-slate-800">{todayAttendance?.checkIn}</strong> • {t('attendance.check_out', 'Out')}: <strong className="text-slate-800">{todayAttendance?.checkOut}</strong> • {t('attendance.duration', 'Duration')}: <strong className="text-slate-800">{todayAttendance?.workingHours || 'Closed'}</strong>
@@ -163,10 +177,10 @@ export default function DashboardPage() {
               <>
                 <div className="text-lg font-bold text-slate-900 mt-1 flex items-center gap-2">
                   <span className="w-3 h-3 rounded-full bg-emerald-500 animate-pulse"></span>
-                  <span>{t('dashboard.checked_in_active', 'Checked In')} ({todayAttendance?.checkIn}) • {t('attendance.working_active', 'Working Session Active')}</span>
+                  <span>Checked In · {todayAttendance?.checkIn}</span>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {t('dashboard.shift_instructions', 'Shift Start: 10:00 AM • Record your check-in and check-out daily from here.')}
+                  Shift Start: <strong className="text-slate-700">{officeStartTime}</strong>
                 </p>
               </>
             ) : (
@@ -176,7 +190,7 @@ export default function DashboardPage() {
                   <span>{t('dashboard.not_checked_in', 'Not Checked In Yet')}</span>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {t('dashboard.shift_instructions', 'Shift Start: 10:00 AM • Record your check-in and check-out daily from here.')}
+                  Shift Start: <strong className="text-slate-700">{officeStartTime}</strong>
                 </p>
               </>
             )}
