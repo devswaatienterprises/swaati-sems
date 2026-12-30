@@ -1,9 +1,16 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import Shell from '@/components/Shell';
 import LeaveModal from '@/components/LeaveModal';
+import HolidayCalendarSettings from '@/components/settings/HolidayCalendarSettings';
 import { useCrm } from '@/context/CrmContext';
+import {
+  calculateChargeableLeaveDays,
+  formatHolidayDateDisplay,
+  getHolidaysInRange,
+} from '@/utils/holidays';
 import {
   CalendarCheck2,
   Plus,
@@ -12,6 +19,7 @@ import {
   Clock,
   Filter,
   Calendar,
+  CalendarDays,
   User,
   MessageSquare,
 } from 'lucide-react';
@@ -21,6 +29,7 @@ export default function LeavePage() {
     currentRole,
     currentUser,
     leaves,
+    holidays = [],
     applyLeave,
     approveLeave,
     rejectLeave,
@@ -66,6 +75,27 @@ export default function LeavePage() {
     const isMine = !isEmployee || l.employeeId === currentUser?.id || l.employeeId === currentUser?.realId || l.employeeRealId === currentUser?.realId || (currentUser?.name && l.employeeName === currentUser?.name);
     return isMine && l.status === 'Rejected';
   }).length;
+
+  const isMineCheck = (l) =>
+    l.employeeId === currentUser?.id ||
+    l.employeeId === currentUser?.realId ||
+    l.employeeId === currentUser?.employeeCode ||
+    l.employeeId === currentUser?.userId ||
+    l.employeeRealId === currentUser?.realId ||
+    l.employeeRealId === currentUser?.id ||
+    (currentUser?.name && l.employeeName === currentUser?.name);
+
+  // Live leave balance deducting approved chargeable days (Sundays & holidays excluded)
+  const myApprovedLeaves = leaves.filter((l) => isMineCheck(l) && l.status === 'Approved');
+  const sumChargeableByType = (matchFn) =>
+    myApprovedLeaves
+      .filter(matchFn)
+      .reduce((acc, l) => acc + calculateChargeableLeaveDays(l.startDate, l.endDate, holidays), 0);
+
+  const clRemaining = Math.max(0, 6 - sumChargeableByType((l) => /casual/i.test(l.leaveType || '')));
+  const slRemaining = Math.max(0, 5 - sumChargeableByType((l) => /sick|medical/i.test(l.leaveType || '')));
+  const plRemaining = Math.max(0, 12 - sumChargeableByType((l) => /earned|paid/i.test(l.leaveType || '')));
+  const totalRemaining = clRemaining + slRemaining + plRemaining;
 
   const handleApplyLeave = async (formData) => {
     const res = await applyLeave(formData);
@@ -129,7 +159,7 @@ export default function LeavePage() {
               {isEmployee ? t('leave.type.casual', 'Casual Leave (CL)') : t('dashboard.pending_leaves_title', 'Pending Requests')}
             </div>
             <div className="text-2xl font-extrabold text-amber-600 mt-1">
-              {isEmployee ? '6 Available' : pendingCount}
+              {isEmployee ? `${clRemaining} Available` : pendingCount}
             </div>
           </div>
           <Clock className="w-7 h-7 text-amber-500 opacity-80" />
@@ -141,7 +171,7 @@ export default function LeavePage() {
               {isEmployee ? t('leave.type.sick', 'Sick / Medical Leave (SL)') : t('leave.status.approved', 'Approved Leaves')}
             </div>
             <div className="text-2xl font-extrabold text-emerald-600 mt-1">
-              {isEmployee ? '5 Available' : approvedCount}
+              {isEmployee ? `${slRemaining} Available` : approvedCount}
             </div>
           </div>
           <CheckCircle2 className="w-7 h-7 text-emerald-500 opacity-80" />
@@ -153,7 +183,7 @@ export default function LeavePage() {
               {isEmployee ? t('leave.type.paid', 'Paid Leave (PL)') : t('leave.status.rejected', 'Rejected Requests')}
             </div>
             <div className="text-2xl font-extrabold text-slate-700 mt-1">
-              {isEmployee ? '12 Available' : rejectedCount}
+              {isEmployee ? `${plRemaining} Available` : rejectedCount}
             </div>
           </div>
           <XCircle className="w-7 h-7 text-rose-500 opacity-80" />
@@ -162,7 +192,7 @@ export default function LeavePage() {
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex items-center justify-between">
           <div>
             <div className="text-xs text-slate-500 font-bold uppercase">{t('leave.label.total_balance', 'Total Balance')}</div>
-            <div className="text-2xl font-extrabold text-blue-600 mt-1">23 Days</div>
+            <div className="text-2xl font-extrabold text-blue-600 mt-1">{totalRemaining} Days</div>
           </div>
           <CalendarCheck2 className="w-7 h-7 text-blue-500 opacity-80" />
         </div>
@@ -197,10 +227,13 @@ export default function LeavePage() {
             {t('empty_leaves', 'No leave requests submitted.')}
           </div>
         ) : (
-          displayedLeaves.map((lv) => (
+          displayedLeaves.map((lv) => {
+            const excludedHolidays = getHolidaysInRange(lv.startDate, lv.endDate, holidays);
+            const chargeableDays = calculateChargeableLeaveDays(lv.startDate, lv.endDate, holidays);
+            return (
             <div key={lv.id} className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors">
               <div className="space-y-1 text-xs">
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded border border-slate-200/80 text-[10px]">
                     {lv.leaveCode || lv.id}
                   </span>
@@ -209,13 +242,27 @@ export default function LeavePage() {
                     {lv.leaveType}
                   </span>
                   <span className="font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200 text-[10px]">
-                    {lv.totalDays} {lv.totalDays > 1 ? t('leave.days', 'Days') : t('leave.day', 'Day')}
+                    {chargeableDays} {chargeableDays === 1 ? t('leave.day', 'Day') : t('leave.days', 'Days')}
                   </span>
                 </div>
 
                 <div className="text-slate-600 font-medium">
                   <strong>{t('leave.label.date_range', 'Date Range')}:</strong> {lv.startDate} {t('leave.label.to', 'to')} {lv.endDate}
                 </div>
+
+                {excludedHolidays.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {excludedHolidays.map((h) => (
+                      <span
+                        key={h.date}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-purple-50 text-purple-800 border border-purple-200"
+                      >
+                        <CalendarDays className="w-3 h-3 text-purple-600" />
+                        <span>{formatHolidayDateDisplay(h.date)}: {h.name} excluded</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
 
                 <div className="text-slate-500 italic">
                   "{lv.reason}"
@@ -272,8 +319,28 @@ export default function LeavePage() {
                 )}
               </div>
             </div>
-          ))
+            );
+          })
         )}
+      </div>
+
+      {/* Holiday Calendar Reference (Read-only here; Admin manages in Settings) */}
+      <div id="holidays" className="mt-8">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+            <CalendarDays className="w-4 h-4 text-purple-600" />
+            <span>Company Holiday Calendar</span>
+          </h2>
+          {currentRole === 'ADMIN' && (
+            <Link
+              href="/settings?tab=holidays"
+              className="text-xs font-bold text-purple-700 hover:text-purple-800"
+            >
+              Manage in Settings →
+            </Link>
+          )}
+        </div>
+        <HolidayCalendarSettings readOnly={true} />
       </div>
     </Shell>
   );

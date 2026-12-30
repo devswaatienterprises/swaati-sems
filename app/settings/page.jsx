@@ -1,19 +1,33 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, Suspense } from 'react';
+import { useSearchParams } from 'next/navigation';
 import Shell from '@/components/Shell';
 import { useCrm } from '@/context/CrmContext';
 import DepartmentSettings from '@/components/settings/DepartmentSettings';
 import RoleSettings from '@/components/settings/RoleSettings';
+import SecurityActivitySettings from '@/components/settings/SecurityActivitySettings';
+import HolidayCalendarSettings from '@/components/settings/HolidayCalendarSettings';
 import {
   Settings as SettingsIcon,
   Clock,
   Building2,
+  CalendarDays,
   Shield,
+  ShieldCheck,
   User,
   Save,
   CheckCircle2,
 } from 'lucide-react';
+
+function SettingsTabSync({ onTab }) {
+  const searchParams = useSearchParams();
+  useEffect(() => {
+    const tab = searchParams.get('tab');
+    if (tab === 'holidays') onTab('holidays');
+  }, [searchParams, onTab]);
+  return null;
+}
 
 export default function SettingsPage() {
   const {
@@ -25,7 +39,7 @@ export default function SettingsPage() {
     t,
   } = useCrm();
 
-  const [activeTab, setActiveTab] = useState('profile'); // 'profile' | 'departments' | 'roles' | 'timing'
+  const [activeTab, setActiveTab] = useState('profile'); // 'profile' | 'holidays' | 'departments' | 'roles' | 'timing' | 'security'
   const [officeStartTime, setOfficeStartTime] = useState(systemSettings.officeStartTime || '10:00 AM');
   const [gracePeriod, setGracePeriod] = useState(systemSettings.gracePeriodMinutes || 15);
   const [toastMessage, setToastMessage] = useState('');
@@ -42,6 +56,9 @@ export default function SettingsPage() {
 
   return (
     <Shell>
+      <Suspense fallback={null}>
+        <SettingsTabSync onTab={setActiveTab} />
+      </Suspense>
       {/* Toast Alert */}
       {toastMessage && (
         <div className="fixed bottom-6 right-6 z-50 bg-slate-900 text-white px-4 py-3 rounded-xl shadow-2xl border border-slate-700 text-xs font-semibold flex items-center gap-2">
@@ -76,6 +93,16 @@ export default function SettingsPage() {
             <span>{t('settings.my_profile', 'My Profile')}</span>
           </button>
 
+          <button
+            onClick={() => setActiveTab('holidays')}
+            className={`w-full text-left px-3.5 py-2.5 rounded-xl flex items-center gap-2.5 transition-colors ${
+              activeTab === 'holidays' ? 'bg-blue-50 text-blue-700' : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <CalendarDays className="w-4 h-4" />
+            <span>Holiday Calendar</span>
+          </button>
+
           {currentRole === 'ADMIN' && (
             <>
               <button
@@ -106,6 +133,16 @@ export default function SettingsPage() {
               >
                 <Clock className="w-4 h-4" />
                 <span>{t('settings.office_timing', 'Office Shift Timing')}</span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab('security')}
+                className={`w-full text-left px-3.5 py-2.5 rounded-xl flex items-center gap-2.5 transition-colors ${
+                  activeTab === 'security' ? 'bg-blue-50 text-blue-700' : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>{t('settings.security_activity', 'Security & Activity')}</span>
               </button>
             </>
           )}
@@ -184,6 +221,9 @@ export default function SettingsPage() {
             </div>
           )}
 
+          {/* TAB: HOLIDAY CALENDAR (Admin: CRUD, Employee: Read-Only) */}
+          {activeTab === 'holidays' && <HolidayCalendarSettings />}
+
           {/* TAB 2: DEPARTMENTS (Admin Only) */}
           {activeTab === 'departments' && currentRole === 'ADMIN' && <DepartmentSettings />}
 
@@ -237,6 +277,8 @@ export default function SettingsPage() {
               </form>
             </div>
           )}
+          {/* TAB 5: SECURITY & ACTIVITY (Admin Only) */}
+          {activeTab === 'security' && currentRole === 'ADMIN' && <SecurityActivitySettings />}
         </div>
       </div>
     </Shell>

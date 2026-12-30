@@ -180,13 +180,33 @@ export default function EmployeeActivityModal({ isOpen, onClose, employee }) {
                             <span className="font-medium text-slate-700">{log.performedBy}</span>
                           </div>
 
-                          {metaString && (
+                          {log.metadata && typeof log.metadata === 'object' && (log.action === 'USER_LOGIN' || log.action === 'USER_LOGOUT') ? (
+                            <div className="mt-2 pt-2 border-t border-slate-200/60 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
+                              <span>
+                                <strong className="text-slate-700">Employee:</strong>{' '}
+                                {log.metadata.employeeName || employee.name}{' '}
+                                {log.metadata.employeeCode ? `(${log.metadata.employeeCode})` : ''}
+                              </span>
+                              <span>
+                                <strong className="text-slate-700">IP:</strong>{' '}
+                                <span className="font-mono">{log.metadata.ipAddress || 'Unavailable'}</span>
+                              </span>
+                              <span>
+                                <strong className="text-slate-700">Device:</strong>{' '}
+                                {log.metadata.device || (log.metadata.deviceSummary ? String(log.metadata.deviceSummary).split(' on ')[1] : null) || 'Unknown Device'}
+                              </span>
+                              <span>
+                                <strong className="text-slate-700">Browser:</strong>{' '}
+                                {log.metadata.browser || (log.metadata.deviceSummary ? String(log.metadata.deviceSummary).split(' on ')[0] : null) || 'Unknown Browser'}
+                              </span>
+                            </div>
+                          ) : metaString ? (
                             <div className="mt-2 pt-2 border-t border-slate-200/60">
                               <pre className="text-[10px] font-mono bg-white p-2 rounded border border-slate-200 text-slate-700 overflow-x-auto whitespace-pre-wrap">
                                 {metaString}
                               </pre>
                             </div>
-                          )}
+                          ) : null}
                         </div>
                       </div>
                     </div>

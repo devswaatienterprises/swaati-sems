@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import Shell from '@/components/Shell';
 import { useCrm } from '@/context/CrmContext';
+import { getMonthHolidayStats } from '@/utils/holidays';
 import {
   BarChart3,
   Download,
@@ -32,6 +33,7 @@ export default function ReportsPage() {
     attendance,
     leaves,
     leads,
+    holidays = [],
     generateMonthlyPayrollData,
     exportPayrollReportCSV,
     exportLeadsReportCSV,
@@ -44,9 +46,23 @@ export default function ReportsPage() {
 
   const [activeTab, setActiveTab] = useState(canViewPayroll ? 'attendance' : 'leads'); // 'attendance' | 'leads'
 
+  const months = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+  ];
+
+  // Default to current IST month & year
+  const todayParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+  }).format(new Date()).split('-');
+  const defaultYear = todayParts[0] || '2026';
+  const defaultMonth = months[Math.max(0, (parseInt(todayParts[1], 10) || 1) - 1)] || 'January';
+
   // Attendance & Payroll Filters
-  const [selectedMonth, setSelectedMonth] = useState('August');
-  const [selectedYear, setSelectedYear] = useState('2026');
+  const [selectedMonth, setSelectedMonth] = useState(defaultMonth);
+  const [selectedYear, setSelectedYear] = useState(defaultYear);
   const [deptFilter, setDeptFilter] = useState('ALL');
   const [empFilter, setEmpFilter] = useState('ALL');
 
@@ -61,11 +77,9 @@ export default function ReportsPage() {
   const [toastMessage, setToastMessage] = useState('');
 
   const payrollData = generateMonthlyPayrollData(selectedMonth, selectedYear, deptFilter, empFilter);
-
-  const months = [
-    'January', 'February', 'March', 'April', 'May', 'June',
-    'July', 'August', 'September', 'October', 'November', 'December',
-  ];
+  const selectedMonthIdx = Math.max(0, months.indexOf(selectedMonth));
+  const selectedMonthStats = getMonthHolidayStats(parseInt(selectedYear, 10) || 2027, selectedMonthIdx, holidays);
+  const departmentOptions = Array.from(new Set(employees.map((e) => e.department).filter(Boolean))).sort();
 
   const formatCreatedDateTime = (timestamp) => {
     if (!timestamp) return { date: '-', time: '' };
@@ -219,14 +233,14 @@ export default function ReportsPage() {
 
   // Export handlers
   const handleExportPayrollCSV = () => {
-    exportPayrollReportCSV(selectedMonth, selectedYear);
-    setToastMessage(`Payroll report exported as CSV for ${selectedMonth} ${selectedYear}!`);
+    exportPayrollReportCSV(selectedMonth, selectedYear, deptFilter, empFilter);
+    setToastMessage(`Attendance summary exported as CSV for ${selectedMonth} ${selectedYear}!`);
     setTimeout(() => setToastMessage(''), 4000);
   };
 
   const handleExportPayrollExcel = () => {
-    exportPayrollReportCSV(selectedMonth, selectedYear);
-    setToastMessage(`Excel spreadsheet generated for ${selectedMonth} ${selectedYear}!`);
+    exportPayrollReportCSV(selectedMonth, selectedYear, deptFilter, empFilter);
+    setToastMessage(`Attendance summary CSV downloaded for ${selectedMonth} ${selectedYear}!`);
     setTimeout(() => setToastMessage(''), 4000);
   };
 
@@ -280,7 +294,7 @@ export default function ReportsPage() {
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold shadow-sm shadow-emerald-600/20 flex items-center gap-1.5 transition-all cursor-pointer"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>{t('reports.download_excel', 'Download Attendance Report (Excel)')}</span>
+                <span>{t('reports.download_excel', 'Download Attendance CSV')}</span>
               </button>
             </>
           )}
@@ -355,6 +369,7 @@ export default function ReportsPage() {
                 onChange={(e) => setSelectedYear(e.target.value)}
                 className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-bold text-slate-800 focus:outline-none"
               >
+                <option value="2027">2027</option>
                 <option value="2026">2026</option>
                 <option value="2025">2025</option>
               </select>
@@ -370,10 +385,9 @@ export default function ReportsPage() {
                 className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-semibold text-slate-700 focus:outline-none"
               >
                 <option value="ALL">{t('reports.all_departments', 'All Departments')}</option>
-                <option value="Technical & Operations">{t('departments.technical_operations', 'Technical & Operations')}</option>
-                <option value="Sales & Business Dev">{t('departments.sales_business_dev', 'Sales & Business Dev')}</option>
-                <option value="Site Execution">{t('departments.site_execution', 'Site Execution')}</option>
-                <option value="Customer Support">{t('departments.customer_support', 'Customer Support')}</option>
+                {departmentOptions.map((dept) => (
+                  <option key={dept} value={dept}>{dept}</option>
+                ))}
               </select>
 
               <select
@@ -391,12 +405,16 @@ export default function ReportsPage() {
 
           {/* Attendance Table */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+            <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div className="font-bold text-slate-800 text-xs">
                 {t('reports.attendance_summary_title', 'Monthly Attendance Summary')} — {selectedMonth} {selectedYear}
               </div>
               <div className="text-[11px] text-slate-500 font-semibold">
-                {t('reports.standard_working_days', 'Standard Working Days: 26 • Weekly Offs: 4')}
+                Weekly Off: Sunday • Holidays: {selectedMonthStats.registeredHolidays}
+                {selectedMonthStats.holidaySundayOverlaps > 0
+                  ? ` (${selectedMonthStats.holidaySundayOverlaps} overlaps Sunday · counted once)`
+                  : ''}
+                {' '}• Half-Day: &lt; 4.5 hrs
               </div>
             </div>
 
@@ -405,13 +423,18 @@ export default function ReportsPage() {
                 <thead className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-[11px]">
                   <tr>
                     <th className="py-3 px-4">{t('reports.col_team_member', 'Team Member')}</th>
-                    <th className="py-3 px-3 text-center">{t('reports.col_working_days', 'Working Days')}</th>
-                    <th className="py-3 px-3 text-center text-emerald-700">{t('reports.col_present', 'Present')}</th>
-                    <th className="py-3 px-3 text-center text-amber-700">{t('reports.col_late_days', 'Late Days')}</th>
-                    <th className="py-3 px-3 text-center text-blue-700">{t('reports.col_leave_days', 'Leave Days')}</th>
-                    <th className="py-3 px-3 text-center text-rose-700">{t('reports.col_absent', 'Absent')}</th>
-                    <th className="py-3 px-3 text-center">{t('reports.col_total_late_mins', 'Total Late Mins')}</th>
-                    <th className="py-3 px-3 text-center">{t('reports.col_total_hours', 'Total Hours')}</th>
+                    <th className="py-3 px-2.5 text-center">Work Days</th>
+                    <th className="py-3 px-2.5 text-center text-emerald-700">Present</th>
+                    <th className="py-3 px-2.5 text-center text-amber-700">Late</th>
+                    <th className="py-3 px-2.5 text-center text-orange-700">Half Day</th>
+                    <th className="py-3 px-2.5 text-center text-blue-700">Leave</th>
+                    <th className="py-3 px-2.5 text-center text-purple-700">Holidays</th>
+                    <th className="py-3 px-2.5 text-center text-slate-600">Sun Offs</th>
+                    <th className="py-3 px-2.5 text-center text-rose-700">Absent</th>
+                    <th className="py-3 px-2.5 text-center text-slate-500">Unrecorded</th>
+                    <th className="py-3 px-2.5 text-center text-amber-800">Miss Out</th>
+                    <th className="py-3 px-2.5 text-center">Late Mins</th>
+                    <th className="py-3 px-2.5 text-center">Total Hrs</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 font-medium text-slate-700">
@@ -424,35 +447,67 @@ export default function ReportsPage() {
                         </div>
                       </td>
 
-                      <td className="py-3.5 px-3 text-center font-bold text-slate-800">
+                      <td className="py-3.5 px-2.5 text-center font-bold text-slate-800">
                         {d.workingDays}
                       </td>
 
-                      <td className="py-3.5 px-3 text-center font-bold text-emerald-700 bg-emerald-50/40">
+                      <td className="py-3.5 px-2.5 text-center font-bold text-emerald-700 bg-emerald-50/40">
                         {d.presentDays}
                       </td>
 
-                      <td className="py-3.5 px-3 text-center font-bold text-amber-700 bg-amber-50/40">
+                      <td className="py-3.5 px-2.5 text-center font-bold text-amber-700 bg-amber-50/40">
                         {d.lateDays}
                       </td>
 
-                      <td className="py-3.5 px-3 text-center font-bold text-blue-700 bg-blue-50/40">
+                      <td className="py-3.5 px-2.5 text-center font-bold text-orange-700 bg-orange-50/40">
+                        {d.halfDays}
+                      </td>
+
+                      <td className="py-3.5 px-2.5 text-center font-bold text-blue-700 bg-blue-50/40">
                         {d.leaveDays}
                       </td>
 
-                      <td className="py-3.5 px-3 text-center font-bold text-rose-700 bg-rose-50/40">
+                      <td className="py-3.5 px-2.5 text-center font-bold text-purple-700 bg-purple-50/30">
+                        <div>{d.holidays}</div>
+                        {d.holidayWorkedDays > 0 && (
+                          <div className="text-[9px] font-semibold text-purple-800 whitespace-nowrap">
+                            {d.holidayWorkedDays} worked
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3.5 px-2.5 text-center font-semibold text-slate-600">
+                        {d.weeklyOffs}
+                      </td>
+
+                      <td className="py-3.5 px-2.5 text-center font-bold text-rose-700 bg-rose-50/40">
                         {d.absentDays}
                       </td>
 
-                      <td className="py-3.5 px-3 text-center font-mono font-semibold text-slate-600">
-                        {d.totalLateMinutes} {t('common.mins', 'mins')}
+                      <td className="py-3.5 px-2.5 text-center font-semibold text-slate-500">
+                        {d.unrecordedDays}
                       </td>
 
-                      <td className="py-3.5 px-3 text-center font-bold text-slate-900">
+                      <td className="py-3.5 px-2.5 text-center font-semibold text-amber-800">
+                        {d.missingCheckOutDays}
+                      </td>
+
+                      <td className="py-3.5 px-2.5 text-center font-mono font-semibold text-slate-600">
+                        {d.totalLateMinutes}
+                      </td>
+
+                      <td className="py-3.5 px-2.5 text-center font-bold text-slate-900">
                         {d.totalHours}
                       </td>
                     </tr>
                   ))}
+                  {payrollData.length === 0 && (
+                    <tr>
+                      <td colSpan={13} className="py-10 text-center text-slate-400 font-medium">
+                        No active employees match the selected filters.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>

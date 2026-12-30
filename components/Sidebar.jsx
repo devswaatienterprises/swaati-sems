@@ -24,7 +24,7 @@ import {
 export default function Sidebar({ isOpen, onClose }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { currentRole, currentUser, hasPermission, t } = useCrm();
+  const { currentRole, currentUser, hasPermission, logout, isLoggingOut, t } = useCrm();
 
   const allNavItems = [
     {
@@ -106,9 +106,10 @@ export default function Sidebar({ isOpen, onClose }) {
     return hasPermission(item.key);
   });
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    if (isLoggingOut) return;
     if (onClose) onClose();
-    router.push('/');
+    await logout();
   };
 
   return (
@@ -210,10 +211,11 @@ export default function Sidebar({ isOpen, onClose }) {
         <div className="shrink-0 px-3 pt-1.5 pb-1 border-t border-slate-800/80">
           <button
             onClick={handleLogout}
-            className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-bold text-rose-400 hover:bg-rose-950/40 hover:text-rose-300 transition-all text-left cursor-pointer"
+            disabled={isLoggingOut}
+            className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-bold text-rose-400 hover:bg-rose-950/40 hover:text-rose-300 transition-all text-left cursor-pointer disabled:opacity-50"
           >
             <LogOut className="w-4 h-4 text-rose-400" />
-            <span>{t('logout', 'Logout')}</span>
+            <span>{isLoggingOut ? t('logging_out', 'Logging out...') : t('logout', 'Logout')}</span>
           </button>
         </div>
 

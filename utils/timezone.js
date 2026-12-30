@@ -42,3 +42,57 @@ export function formatOfficeDateDisplay(date = new Date()) {
     year: 'numeric',
   });
 }
+
+/**
+ * Formats a UTC ISO timestamp as readable date & time strictly in Asia/Kolkata (IST).
+ * Example: "29 Dec 2026, 01:15:42 PM IST"
+ */
+export function formatDateTimeIST(date) {
+  if (!date) return '-';
+  const d = date instanceof Date ? date : new Date(date);
+  if (isNaN(d.getTime())) return String(date);
+  const formatted = d.toLocaleString('en-IN', {
+    timeZone: TIMEZONE,
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+  });
+  return `${formatted} IST`;
+}
+
+/**
+ * Formats a UTC ISO timestamp as date only in Asia/Kolkata (IST).
+ * Example: "29 Dec 2026"
+ */
+export function formatDateIST(date) {
+  if (!date) return '—';
+  const d = date instanceof Date ? date : new Date(date);
+  if (isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-IN', {
+    timeZone: TIMEZONE,
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+/**
+ * Formats a UTC ISO timestamp as time only in Asia/Kolkata (IST).
+ * Example: "09:15 AM IST"
+ */
+export function formatTimeOnlyIST(date) {
+  if (!date) return '—';
+  const d = date instanceof Date ? date : new Date(date);
+  if (isNaN(d.getTime())) return '—';
+  const t = d.toLocaleTimeString('en-US', {
+    timeZone: TIMEZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+  return `${t} IST`;
+}

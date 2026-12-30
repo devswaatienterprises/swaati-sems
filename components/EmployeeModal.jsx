@@ -47,7 +47,6 @@ export default function EmployeeModal({ isOpen, onClose, onSave, initialData = n
   const [submitError, setSubmitError] = useState(null);
 
   const [formData, setFormData] = useState({
-
     name: '',
     userId: '',
     password: '',
@@ -116,7 +115,6 @@ export default function EmployeeModal({ isOpen, onClose, onSave, initialData = n
     setIsSubmitting(false);
 
     if (initialData) {
-
       const doc = initialData.documents?.[0];
       const frontUrl = initialData.idCardFrontUrl || doc?.frontImagePath || '';
       const backUrl = initialData.idCardBackUrl || doc?.backImagePath || '';
@@ -128,7 +126,7 @@ export default function EmployeeModal({ isOpen, onClose, onSave, initialData = n
 
       setFormData({
         ...initialData,
-        password: initialData.password || '',
+        password: '',
         roleId: matchedRole?.id || initialData.roleId || '',
         designation: matchedRole?.name || initialData.designation || '',
         role: initialData.role || initialData.user?.role || 'OPERATION_HEAD',
@@ -143,23 +141,6 @@ export default function EmployeeModal({ isOpen, onClose, onSave, initialData = n
         approvedLng: initialData.approvedLng != null ? initialData.approvedLng : '',
         approvedRadiusMeters: initialData.approvedRadiusMeters != null ? initialData.approvedRadiusMeters : 200,
       });
-
-      // Pre-fetch actual saved password if available
-      if (empId && getEmployeePassword) {
-        setIsLoadingPassword(true);
-        getEmployeePassword(empId)
-          .then((res) => {
-            if (res?.password) {
-              setFormData((prev) => ({
-                ...prev,
-                password: res.password,
-              }));
-              setPasswordFetched(true);
-            }
-          })
-          .catch((err) => console.warn('[EmployeeModal getEmployeePassword]', err))
-          .finally(() => setIsLoadingPassword(false));
-      }
 
       // Pre-fetch signed URLs for existing documents if available
       const docId = doc?.id || 'kyc';
@@ -219,48 +200,45 @@ export default function EmployeeModal({ isOpen, onClose, onSave, initialData = n
     }
   }, [backFile]);
 
-  const handleTogglePassword = async () => {
-    const nextShow = !showPassword;
-    setShowPassword(nextShow);
-
-    if (nextShow && !formData.password && initialData && getEmployeePassword) {
-      const empId = initialData.realId || initialData.id;
-      if (empId) {
-        setIsLoadingPassword(true);
-        try {
-          const res = await getEmployeePassword(empId);
-          if (res?.password) {
-            setFormData((prev) => ({ ...prev, password: res.password }));
-            setPasswordFetched(true);
-          }
-        } catch (err) {
-          console.warn('[EmployeeModal toggle fetch password]', err);
-        } finally {
-          setIsLoadingPassword(false);
-        }
-      }
-    }
+  const handleTogglePassword = () => {
+    setShowPassword((prev) => !prev);
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setSubmitError(null);
+
+    const trimmedPassword = (formData.password || '').trim();
+    if (!initialData && trimmedPassword.length < 6) {
+      setSubmitError('Initial password must be at least 6 characters long.');
+      return;
+    }
+    if (initialData && trimmedPassword && trimmedPassword !== '••••••••' && trimmedPassword.length < 6) {
+      setSubmitError('New password must be at least 6 characters long.');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const payload = { ...formData };
-      if (initialData && (payload.password === '••••••••' || payload.password === undefined)) {
+      if (initialData && (!trimmedPassword || trimmedPassword === '••••••••')) {
         delete payload.password;
+      } else {
+        payload.password = trimmedPassword;
       }
       const res = await onSave(payload, frontFile, backFile);
       if (res && res.success === false) {
-        setSubmitError(res.error || 'Failed to save team member profile. Server error occurred.');
+        const errMsg =
+          typeof res.error === 'string'
+            ? res.error
+            : res.error?.message || res.message || 'Failed to save team member profile. Server error occurred.';
+        setSubmitError(errMsg);
         setIsSubmitting(false);
         return;
       }
       onClose();
     } catch (err) {
-      setSubmitError(err.message || 'An unexpected error occurred while saving.');
-
+      setSubmitError(err?.message || 'An unexpected error occurred while saving.');
     } finally {
       setIsSubmitting(false);
     }
@@ -665,20 +643,19 @@ export default function EmployeeModal({ isOpen, onClose, onSave, initialData = n
                   <label className="block font-bold text-slate-700">
                     {initialData
                       ? (initialData.user || initialData.userId || initialData.userRefId)
-                        ? t('employees.form.password_credentials', 'Password / Credentials')
+                        ? t('employees.form.password_credentials', 'Reset Password (Optional)')
                         : t('employees.form.add_password', 'Add Password')
                       : `${t('employees.form.initial_password', 'Initial Password')} *`}
                   </label>
-                  {initialData && passwordFetched && !legacyPasswordHint && (
-                    <span className="text-[10px] text-emerald-600 font-semibold flex items-center gap-1">
-                      <ShieldCheck className="w-3 h-3" /> Encrypted & Recoverable
-                    </span>
-                  )}
+                  <span className="text-[10px] text-slate-500 font-semibold flex items-center gap-1">
+                    <ShieldCheck className="w-3 h-3 text-emerald-600" /> One-Way Hashed (Secure)
+                  </span>
                 </div>
                 <div className="relative">
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required={!initialData}
+                    minLength={6}
                     value={formData.password || ''}
                     onChange={(e) => {
                       setFormData({ ...formData, password: e.target.value });
@@ -686,8 +663,8 @@ export default function EmployeeModal({ isOpen, onClose, onSave, initialData = n
                     }}
                     placeholder={
                       initialData
-                        ? 'Enter password or view saved'
-                        : 'Provide temporary login password'
+                        ? 'Leave blank to keep current password'
+                        : 'Provide initial login password (min 6 chars)'
                     }
                     className="w-full pl-3 pr-10 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
@@ -784,39 +761,35 @@ export default function EmployeeModal({ isOpen, onClose, onSave, initialData = n
                 </div>
               </div>
 
-              {/* ---- ATTENDANCE VERIFICATION (Admin-configurable) ---- */}
+              {/* ---- ATTENDANCE NETWORK TRACKING (Admin-configurable, Informational Only) ---- */}
               <div className="border-t border-slate-100 pt-4 mt-2">
                 <div className="flex items-center gap-2 mb-3">
                   <div className="w-6 h-6 rounded-md bg-indigo-600 flex items-center justify-center shrink-0">
                     <ShieldCheck className="w-3.5 h-3.5 text-white" />
                   </div>
                   <div>
-                    <div className="font-bold text-slate-800 text-xs">Attendance Verification</div>
-                    <div className="text-[10px] text-slate-400 font-medium">Configure how this employee's check-in/check-out is verified</div>
+                    <div className="font-bold text-slate-800 text-xs">Attendance IP & System Tracking</div>
+                    <div className="text-[10px] text-slate-400 font-medium">Informational IP/device logging at check-in and check-out (GPS removed; never blocks attendance)</div>
                   </div>
                 </div>
 
                 <div className="space-y-3">
-                  {/* Method selector */}
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1 text-xs">Verification Method</label>
+                    <label className="block font-bold text-slate-700 mb-1 text-xs">Tracking Mode</label>
                     <select
-                      value={formData.attendanceVerification || 'NONE'}
+                      value={formData.attendanceVerification === 'OFFICE_IP' ? 'OFFICE_IP' : 'NONE'}
                       onChange={(e) => setFormData({ ...formData, attendanceVerification: e.target.value })}
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none text-xs cursor-pointer"
                     >
-                      <option value="NONE">None (No verification)</option>
-                      <option value="OFFICE_IP">Office IP — Verify by office public IP address</option>
-                      <option value="MOBILE_GPS">Mobile GPS — Verify by GPS location</option>
-                      <option value="HYBRID">Hybrid — GPS primary, IP as backup</option>
+                      <option value="NONE">Standard — Log IP, device type, OS & browser (informational)</option>
+                      <option value="OFFICE_IP">Office IP Reference — Compare against reference office IP(s) (informational)</option>
                     </select>
                   </div>
 
-                  {/* Office IP config */}
-                  {(formData.attendanceVerification === 'OFFICE_IP' || formData.attendanceVerification === 'HYBRID') && (
+                  {formData.attendanceVerification === 'OFFICE_IP' && (
                     <div>
                       <label className="block font-bold text-slate-700 mb-1 text-xs">
-                        Approved Office IP Address(es)
+                        Reference Office IP Address(es)
                         <span className="text-slate-400 font-normal ml-1">(comma-separated public IPs)</span>
                       </label>
                       <input
@@ -826,52 +799,7 @@ export default function EmployeeModal({ isOpen, onClose, onSave, initialData = n
                         placeholder="e.g. 203.0.113.1, 203.0.113.5"
                         className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none text-xs font-mono"
                       />
-                      <p className="text-[10px] text-slate-400 mt-1">Enter the public IP(s) of your office internet connection. Find yours at whatismyip.com.</p>
-                    </div>
-                  )}
-
-                  {/* GPS config */}
-                  {(formData.attendanceVerification === 'MOBILE_GPS' || formData.attendanceVerification === 'HYBRID') && (
-                    <div className="space-y-3">
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label className="block font-bold text-slate-700 mb-1 text-xs">Office Latitude</label>
-                          <input
-                            type="number"
-                            step="any"
-                            value={formData.approvedLat ?? ''}
-                            onChange={(e) => setFormData({ ...formData, approvedLat: e.target.value ? parseFloat(e.target.value) : null })}
-                            placeholder="e.g. 18.5204"
-                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none text-xs font-mono"
-                          />
-                        </div>
-                        <div>
-                          <label className="block font-bold text-slate-700 mb-1 text-xs">Office Longitude</label>
-                          <input
-                            type="number"
-                            step="any"
-                            value={formData.approvedLng ?? ''}
-                            onChange={(e) => setFormData({ ...formData, approvedLng: e.target.value ? parseFloat(e.target.value) : null })}
-                            placeholder="e.g. 73.8567"
-                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none text-xs font-mono"
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <label className="block font-bold text-slate-700 mb-1 text-xs">
-                          Allowed Radius (metres)
-                          <span className="text-slate-400 font-normal ml-1">Default: 200m</span>
-                        </label>
-                        <input
-                          type="number"
-                          min="50"
-                          max="5000"
-                          value={formData.approvedRadiusMeters ?? 200}
-                          onChange={(e) => setFormData({ ...formData, approvedRadiusMeters: parseInt(e.target.value, 10) || 200 })}
-                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none text-xs"
-                        />
-                        <p className="text-[10px] text-slate-400 mt-1">Employees within this radius of the office coordinates will be marked Verified.</p>
-                      </div>
+                      <p className="text-[10px] text-slate-400 mt-1">Used for informational comparison only — never blocks check-in/check-out and not proof of physical location.</p>
                     </div>
                   )}
                 </div>

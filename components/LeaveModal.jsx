@@ -1,29 +1,50 @@
 'use client';
 
-import React, { useState } from 'react';
-import { X, CalendarCheck2, Send, AlertCircle } from 'lucide-react';
+import React, { useState, useMemo } from 'react';
+import { X, CalendarCheck2, Send, AlertCircle, CalendarDays } from 'lucide-react';
+import { useCrm } from '@/context/CrmContext';
+import {
+  calculateChargeableLeaveDays,
+  formatHolidayDateDisplay,
+  getHolidaysInRange,
+  getUpcomingHolidays,
+} from '@/utils/holidays';
 
 export default function LeaveModal({ isOpen, onClose, onApply }) {
+  const { holidays = [] } = useCrm() || {};
+  const todayStr = new Date().toISOString().split('T')[0];
+
   const [formData, setFormData] = useState({
     leaveType: 'Casual Leave',
-    startDate: new Date().toISOString().split('T')[0],
-    endDate: new Date().toISOString().split('T')[0],
+    startDate: todayStr,
+    endDate: todayStr,
     totalDays: 1,
     reason: '',
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  const excludedHolidays = useMemo(
+    () => getHolidaysInRange(formData.startDate, formData.endDate, holidays),
+    [formData.startDate, formData.endDate, holidays]
+  );
+
+  const chargeableDays = useMemo(
+    () => calculateChargeableLeaveDays(formData.startDate, formData.endDate, holidays),
+    [formData.startDate, formData.endDate, holidays]
+  );
+
+  const upcomingHolidays = useMemo(
+    () => getUpcomingHolidays(holidays, 4),
+    [holidays]
+  );
+
   if (!isOpen) return null;
 
   const handleDateChange = (field, val) => {
     setErrorMsg('');
     const updated = { ...formData, [field]: val };
-    const start = new Date(updated.startDate);
-    const end = new Date(updated.endDate);
-    const diffTime = end - start;
-    const diffDays = Math.max(1, Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1);
-    updated.totalDays = isNaN(diffDays) ? 1 : diffDays;
+    updated.totalDays = calculateChargeableLeaveDays(updated.startDate, updated.endDate, holidays);
     setFormData(updated);
   };
 
@@ -41,9 +62,14 @@ export default function LeaveModal({ isOpen, onClose, onApply }) {
       return;
     }
 
+    if (chargeableDays === 0) {
+      setErrorMsg('All selected dates fall on company holidays or Sundays (0 leave days required).');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
-      const res = await onApply(formData);
+      const res = await onApply({ ...formData, totalDays: chargeableDays });
       if (res && res.success === false) {
         setErrorMsg(res.message || 'Failed to submit leave request. Please check your dates and try again.');
         setIsSubmitting(false);
@@ -52,9 +78,9 @@ export default function LeaveModal({ isOpen, onClose, onApply }) {
       setIsSubmitting(false);
       setFormData({
         leaveType: 'Casual Leave',
-        startDate: new Date().toISOString().split('T')[0],
-        endDate: new Date().toISOString().split('T')[0],
-        totalDays: 1,
+        startDate: todayStr,
+        endDate: todayStr,
+        totalDays: calculateChargeableLeaveDays(todayStr, todayStr, holidays),
         reason: '',
       });
       onClose();
@@ -72,9 +98,9 @@ export default function LeaveModal({ isOpen, onClose, onApply }) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50 sticky top-0 z-10">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-bold">
               <CalendarCheck2 className="w-4 h-4" />
@@ -141,12 +167,53 @@ export default function LeaveModal({ isOpen, onClose, onApply }) {
             </div>
           </div>
 
-          <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/80 flex items-center justify-between">
-            <span className="font-bold text-slate-600">Calculated Duration:</span>
-            <span className="font-extrabold text-emerald-700 bg-emerald-100/80 px-2.5 py-0.5 rounded-md">
-              {formData.totalDays} Day{formData.totalDays > 1 ? 's' : ''}
-            </span>
+          <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/80 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-slate-600">Chargeable Leave Days:</span>
+              <span className={`font-extrabold px-2.5 py-0.5 rounded-md ${
+                chargeableDays === 0
+                  ? 'text-purple-700 bg-purple-100'
+                  : 'text-emerald-700 bg-emerald-100/80'
+              }`}>
+                {chargeableDays} Day{chargeableDays === 1 ? '' : 's'}
+              </span>
+            </div>
+            <p className="text-[10px] text-slate-500 font-medium">
+              Sundays and registered company holidays are automatically excluded (never double-counted).
+            </p>
+            {excludedHolidays.length > 0 && (
+              <div className="pt-1.5 border-t border-slate-200/80 flex flex-wrap gap-1.5">
+                {excludedHolidays.map((h) => (
+                  <span
+                    key={h.date}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-purple-50 text-purple-800 border border-purple-200"
+                  >
+                    <CalendarDays className="w-3 h-3 text-purple-600" />
+                    <span>{formatHolidayDateDisplay(h.date)}: {h.name} (excluded)</span>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
+
+          {upcomingHolidays.length > 0 && (
+            <div className="p-3 bg-purple-50/50 rounded-xl border border-purple-100 space-y-1.5">
+              <div className="text-[10px] font-bold text-purple-800 uppercase tracking-wider flex items-center gap-1.5">
+                <CalendarDays className="w-3 h-3" />
+                <span>Upcoming Company Holidays</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {upcomingHolidays.map((h) => (
+                  <div key={h.date} className="text-[11px] text-slate-700 flex items-center justify-between bg-white px-2 py-1 rounded border border-purple-100">
+                    <span className="font-semibold truncate">{h.name}</span>
+                    <span className="text-[10px] text-slate-500 font-mono shrink-0 ml-2">
+                      {formatHolidayDateDisplay(h.date)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div>
             <label className="block font-bold text-slate-700 mb-1">Reason for Leave *</label>
@@ -173,7 +240,7 @@ export default function LeaveModal({ isOpen, onClose, onApply }) {
             </button>
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || chargeableDays === 0}
               className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold rounded-lg shadow-sm shadow-emerald-600/20 flex items-center gap-1.5 cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />

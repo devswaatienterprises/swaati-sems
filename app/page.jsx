@@ -9,13 +9,19 @@ import logoImg from '../public/images/se-logo.webp';
 
 export default function LoginPage() {
   const router = useRouter();
-  const { login, t } = useCrm();
+  const { login, isAuthenticated, isLoadingAuth, t } = useCrm();
 
   const [credential, setCredential] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  React.useEffect(() => {
+    if (!isLoadingAuth && isAuthenticated) {
+      router.replace('/dashboard');
+    }
+  }, [isLoadingAuth, isAuthenticated, router]);
 
   const handleFormSubmit = async (e) => {
     e.preventDefault();

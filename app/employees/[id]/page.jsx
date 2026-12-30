@@ -736,7 +736,14 @@ export default function EmployeeProfilePage({ params }) {
 
                       {/* Metadata */}
                       <td className="py-3.5 px-4 text-slate-800">
-                        {typeof log.metadata === 'object' && log.metadata !== null ? (
+                        {typeof log.metadata === 'object' && log.metadata !== null && (log.action === 'USER_LOGIN' || log.action === 'USER_LOGOUT') ? (
+                          <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
+                            <span><strong>IP:</strong> <span className="font-mono">{log.metadata.ipAddress || 'Unavailable'}</span></span>
+                            <span><strong>Device:</strong> {log.metadata.device || (log.metadata.deviceSummary ? String(log.metadata.deviceSummary).split(' on ')[1] : null) || 'Unknown Device'}</span>
+                            <span><strong>Browser:</strong> {log.metadata.browser || (log.metadata.deviceSummary ? String(log.metadata.deviceSummary).split(' on ')[0] : null) || 'Unknown Browser'}</span>
+                            {log.metadata.userId && <span className="font-mono"><strong>User ID:</strong> {log.metadata.userId}</span>}
+                          </div>
+                        ) : typeof log.metadata === 'object' && log.metadata !== null ? (
                           <div className="space-y-0.5 font-mono text-[11px] text-slate-600">
                             {JSON.stringify(log.metadata)}
                           </div>

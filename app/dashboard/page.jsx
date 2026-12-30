@@ -9,13 +9,15 @@ import EmployeeModal from '@/components/EmployeeModal';
 import TaskModal from '@/components/TaskModal';
 import LeadModal from '@/components/LeadModal';
 import LeaveModal from '@/components/LeaveModal';
-import { formatOfficeDateDisplay } from '@/utils/timezone';
+import { formatOfficeDateDisplay, getOfficeTodayDateStr } from '@/utils/timezone';
+import { formatHolidayDateDisplay, getUpcomingHolidays } from '@/utils/holidays';
 import {
   Users,
   Clock,
   CheckSquare,
   TrendingUp,
   CalendarCheck2,
+  CalendarDays,
   FileSpreadsheet,
   BarChart3,
   Bell,
@@ -40,6 +42,7 @@ export default function DashboardPage() {
     leaves,
     tasks,
     leads,
+    holidays = [],
     notifications,
     checkedIn,
     isTodayCheckedIn,
@@ -58,6 +61,7 @@ export default function DashboardPage() {
   } = useCrm();
 
   const [isEmployeeModalOpen, setIsEmployeeModalOpen] = useState(false);
+  const upcomingHolidays = getUpcomingHolidays(holidays, 5);
   const [isTaskModalOpen, setIsTaskModalOpen] = useState(false);
   const [isLeadModalOpen, setIsLeadModalOpen] = useState(false);
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
@@ -71,10 +75,15 @@ export default function DashboardPage() {
   const activeEmployees = employees.filter((e) => e.status === 'Active').length;
   const inactiveEmployees = employees.filter((e) => e.status === 'Inactive').length;
 
-  const presentToday = attendance.filter((a) => a.status === 'Present' || a.status === 'Late').length;
-  const lateToday = attendance.filter((a) => a.status === 'Late' || a.isLate).length;
-  const onLeaveToday = attendance.filter((a) => a.status === 'On Leave').length;
-  const absentToday = Math.max(0, activeEmployees - presentToday - onLeaveToday);
+  const todayStr = getOfficeTodayDateStr();
+  const todayAttendanceRows = attendance.filter((a) => a.date === todayStr);
+  const presentToday = todayAttendanceRows.filter(
+    (a) => a.status === 'Present' || a.status === 'Late' || a.status === 'Half Day'
+  ).length;
+  const lateToday = todayAttendanceRows.filter((a) => a.status === 'Late' || a.isLate).length;
+  const onLeaveToday = todayAttendanceRows.filter((a) => a.status === 'On Leave').length;
+  // SAFEGUARD: Count only explicit Absent records — never mark someone absent solely due to missing record
+  const absentToday = todayAttendanceRows.filter((a) => a.status === 'Absent').length;
 
   const websiteLeads = leads.filter((l) => l.source === 'Website').length;
   const openLeads = leads.filter((l) => l.status !== 'Won' && l.status !== 'Lost').length;
@@ -487,6 +496,38 @@ export default function DashboardPage() {
               </div>
             </div>
           </div>
+          {/* Upcoming Holidays */}
+          {upcomingHolidays.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2">
+                  <CalendarDays className="w-4 h-4 text-purple-600" />
+                  <h3 className="font-bold text-slate-800 text-sm">Upcoming Holidays</h3>
+                </div>
+                <Link
+                  href="/settings?tab=holidays"
+                  className="text-xs font-bold text-purple-700 hover:text-purple-800 flex items-center gap-1"
+                >
+                  <span>View Calendar</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+                {upcomingHolidays.map((h) => (
+                  <div
+                    key={h.date}
+                    className="p-3 rounded-xl bg-purple-50/50 border border-purple-100 flex flex-col gap-0.5"
+                  >
+                    <div className="font-bold text-slate-900 truncate" title={h.name}>{h.name}</div>
+                    <div className="text-[11px] font-semibold text-purple-700">{formatHolidayDateDisplay(h.date)}</div>
+                    <div className="text-[10px] text-slate-500">
+                      {h.dayOfWeek}{h.isSunday ? ' · Weekly Off' : ''}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         /* ========================================================== */
@@ -656,6 +697,38 @@ export default function DashboardPage() {
               </div>
             )}
           </div>
+          {/* Upcoming Holidays */}
+          {upcomingHolidays.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2">
+                  <CalendarDays className="w-4 h-4 text-purple-600" />
+                  <h3 className="font-bold text-slate-800 text-sm">Upcoming Holidays</h3>
+                </div>
+                <Link
+                  href="/leave#holidays"
+                  className="text-xs font-bold text-purple-700 hover:text-purple-800 flex items-center gap-1"
+                >
+                  <span>View Calendar</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+                {upcomingHolidays.map((h) => (
+                  <div
+                    key={h.date}
+                    className="p-3 rounded-xl bg-purple-50/50 border border-purple-100 flex flex-col gap-0.5"
+                  >
+                    <div className="font-bold text-slate-900 truncate" title={h.name}>{h.name}</div>
+                    <div className="text-[11px] font-semibold text-purple-700">{formatHolidayDateDisplay(h.date)}</div>
+                    <div className="text-[10px] text-slate-500">
+                      {h.dayOfWeek}{h.isSunday ? ' · Weekly Off' : ''}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </Shell>

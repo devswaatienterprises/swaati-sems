@@ -5,6 +5,7 @@ import Shell from '@/components/Shell';
 import TaskModal from '@/components/TaskModal';
 import RecurringTaskModal from '@/components/RecurringTaskModal';
 import { useCrm } from '@/context/CrmContext';
+import { getHolidayForDate } from '@/utils/holidays';
 import {
   CheckSquare,
   Plus,
@@ -38,6 +39,7 @@ export default function TasksPage() {
     currentUser,
     employees,
     tasks,
+    holidays = [],
     addTask,
     updateTask,
     updateTaskStatus,
@@ -677,8 +679,10 @@ export default function TasksPage() {
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
                     {filteredTasks.map((tItem) => {
+                      const dueHoliday = getHolidayForDate(tItem.deadline, holidays);
                       const isOverdue =
                         tItem.deadline &&
+                        !dueHoliday &&
                         new Date(tItem.deadline) < new Date(new Date().setHours(0, 0, 0, 0)) &&
                         tItem.status !== 'Completed';
 
@@ -787,7 +791,7 @@ export default function TasksPage() {
                           {/* 7. Due Date */}
                           <td className="py-3.5 px-4 whitespace-nowrap">
                             <div
-                              className={`flex items-center gap-1 text-[11px] font-semibold ${
+                              className={`flex flex-wrap items-center gap-1 text-[11px] font-semibold ${
                                 isOverdue || tItem.status === 'Overdue'
                                   ? 'text-rose-600 font-bold'
                                   : 'text-slate-600'
@@ -795,6 +799,14 @@ export default function TasksPage() {
                             >
                               <Clock className="w-3 h-3 text-slate-400 shrink-0" />
                               <span>{tItem.deadline}</span>
+                              {dueHoliday && (
+                                <span
+                                  className="text-[9px] bg-purple-50 text-purple-700 border border-purple-200 px-1.5 py-0.5 rounded font-semibold"
+                                  title={`Company Holiday: ${dueHoliday.name}`}
+                                >
+                                  Holiday · {dueHoliday.name}
+                                </span>
+                              )}
                               {(isOverdue || tItem.status === 'Overdue') && (
                                 <span className="text-[9px] bg-rose-100 text-rose-700 px-1.5 py-0.2 rounded font-bold">
                                   {t('tasks.status_overdue', 'Overdue')}
@@ -943,9 +955,20 @@ export default function TasksPage() {
                           </div>
 
                           <div className="pt-1.5 flex items-center justify-between text-[10px] text-slate-400">
-                            <span className="flex items-center gap-1 font-medium text-slate-500">
+                            <span className="flex flex-wrap items-center gap-1 font-medium text-slate-500">
                               <Clock className="w-3 h-3 text-slate-400" />
-                              {t('tasks.due_prefix', 'Due')}: {tItem.deadline}
+                              <span>{t('tasks.due_prefix', 'Due')}: {tItem.deadline}</span>
+                              {(() => {
+                                const kanbanHoliday = getHolidayForDate(tItem.deadline, holidays);
+                                return kanbanHoliday ? (
+                                  <span
+                                    className="text-[9px] bg-purple-50 text-purple-700 border border-purple-200 px-1 py-0.5 rounded font-semibold"
+                                    title={`Company Holiday: ${kanbanHoliday.name}`}
+                                  >
+                                    Holiday
+                                  </span>
+                                ) : null;
+                              })()}
                             </span>
 
                             <button

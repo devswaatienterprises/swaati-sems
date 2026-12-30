@@ -4,8 +4,13 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { useRouter } from 'next/navigation';
 import { apiRequest } from '@/utils/api';
 import { translations } from '@/utils/translations';
-import { getOfficeTodayDateStr, formatTimeIST, formatOfficeDateDisplay } from '@/utils/timezone';
-import { requestGPSLocation, buildGPSBodyParams } from '@/utils/geoVerification';
+import { getOfficeTodayDateStr, formatTimeIST, formatOfficeDateDisplay, formatDateTimeIST } from '@/utils/timezone';
+import {
+  DEFAULT_HOLIDAYS_2027,
+  getMonthHolidayStats,
+  normalizeDateKey,
+  parseHolidayCalendar,
+} from '@/utils/holidays';
 import { DEFAULT_PERMISSIONS } from './mockData';
 
 const CrmContext = createContext();
@@ -34,6 +39,8 @@ export function CrmProvider({ children }) {
   const [currentRole, setCurrentRole] = useState('');
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isLoadingAuth, setIsLoadingAuth] = useState(true);
+  const [sessionCheckError, setSessionCheckError] = useState(null);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
 
   // Domain State Collections (Live Database Records)
   const [employees, setEmployees] = useState([]);
@@ -59,6 +66,7 @@ export function CrmProvider({ children }) {
     companyPhone: '+91 93700 11133',
   });
   const [auditLogs, setAuditLogs] = useState([]);
+  const [holidays, setHolidays] = useState(DEFAULT_HOLIDAYS_2027);
   const [checkedIn, setCheckedIn] = useState(false);
   const [isSubmittingAttendance, setIsSubmittingAttendance] = useState(false);
   const [isEndOfDayModalOpen, setIsEndOfDayModalOpen] = useState(false);
@@ -176,6 +184,7 @@ export function CrmProvider({ children }) {
     department: att.employee?.department || 'Operations',
     checkIn: att.checkIn ? (typeof att.checkIn === 'string' && att.checkIn.includes('T') ? new Date(att.checkIn).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : att.checkIn) : '-',
     checkOut: att.checkOut ? (typeof att.checkOut === 'string' && att.checkOut.includes('T') ? new Date(att.checkOut).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : att.checkOut) : '-',
+    workingMinutes: typeof att.workingMinutes === 'number' ? att.workingMinutes : 0,
     workingHours: att.workingHours ? (typeof att.workingHours === 'number' ? `${Number(att.workingHours).toFixed(1)} hrs` : att.workingHours) : (att.checkIn && (!att.checkOut || att.checkOut === '-') ? 'In Progress' : '-'),
     status:
       att.attendanceStatus === 'PRESENT' || att.status === 'Present'
@@ -202,6 +211,20 @@ export function CrmProvider({ children }) {
     isCorrected: Boolean(att.correctedBy || att.correctionReason || att.originalStatus || att.correctedAt),
     checkInVerification: att.checkInVerification || null,
     checkOutVerification: att.checkOutVerification || null,
+    checkInTimestamp: att.checkInTimestamp || null,
+    checkOutTimestamp: att.checkOutTimestamp || null,
+    officeStartTime: att.officeStartTime || null,
+    gracePeriodMinutes: typeof att.gracePeriodMinutes === 'number' ? att.gracePeriodMinutes : null,
+    actualWorkingMinutes: typeof att.actualWorkingMinutes === 'number' ? att.actualWorkingMinutes : null,
+    actualWorkingHoursLabel: att.actualWorkingHoursLabel || null,
+    isOngoing: Boolean(att.isOngoing),
+    isShortHours: Boolean(att.isShortHours),
+    lateStatus: att.lateStatus || null,
+    isLateArrival: Boolean(att.isLateArrival),
+    lateDurationMinutes: typeof att.lateDurationMinutes === 'number' ? att.lateDurationMinutes : 0,
+    isHoliday: Boolean(att.isHoliday),
+    holidayName: att.holidayName || null,
+    isHolidayWork: Boolean(att.isHolidayWork),
   });
 
   const normalizeLeave = (lv) => ({
@@ -477,6 +500,9 @@ export function CrmProvider({ children }) {
       }
       if (settRes?.success && settRes.data) {
         setSystemSettings((prev) => ({ ...prev, ...settRes.data }));
+        if (settRes.data.holidayCalendar) {
+          setHolidays(parseHolidayCalendar(settRes.data.holidayCalendar));
+        }
       }
       if (auditRes?.success && auditRes.data) {
         setAuditLogs(
@@ -577,42 +603,81 @@ export function CrmProvider({ children }) {
     loadLanguages();
   }, []);
 
-  // Check authenticated session on startup
-  useEffect(() => {
-    async function checkAuth() {
-      const storedToken = typeof window !== 'undefined' ? localStorage.getItem('crm_token') : null;
-      if (storedToken) {
-        setAuthToken(storedToken);
-        const meRes = await apiRequest('/auth/me');
-        if (meRes?.success && meRes.data) {
-          const user = meRes.data;
-          setCurrentUser({
-            id: user.employee?.employeeCode || user.employee?.id || user.id,
-            realId: user.employee?.id || user.id,
-            userId: user.userId || user.email?.split('@')[0],
-            name: user.employee?.name || user.email,
-            email: user.email,
-            role: user.role,
-            department: user.employee?.department || 'Operations',
-            designation: user.employee?.designation || 'Staff',
-            status: user.isActive ? 'Active' : 'Inactive',
-            avatar: user.employee?.avatar || 'SE',
-            permissions: user.permissions || DEFAULT_PERMISSIONS,
-          });
-          setCurrentRole(user.role);
-          setIsAuthenticated(true);
-        } else {
-          // Token invalid or expired
-          localStorage.removeItem('crm_token');
-          setAuthToken(null);
-          setIsAuthenticated(false);
-        }
-      }
-      setIsLoadingAuth(false);
+  // Check authenticated session on startup (never emits USER_LOGIN; never wipes token on 5xx/network errors)
+  const verifySession = useCallback(async () => {
+    setIsLoadingAuth(true);
+    setSessionCheckError(null);
+
+    const storedToken = typeof window !== 'undefined' ? localStorage.getItem('crm_token') : null;
+    if (storedToken) {
+      setAuthToken(storedToken);
     }
 
-    checkAuth();
+    const applyAuthenticatedUser = (user) => {
+      setCurrentUser({
+        id: user.employee?.employeeCode || user.employee?.id || user.id,
+        realId: user.employee?.id || user.id,
+        userId: user.userId || user.email?.split('@')[0],
+        name: user.employee?.name || user.email,
+        email: user.email,
+        role: user.role,
+        department: user.employee?.department || 'Operations',
+        designation: user.employee?.designation || 'Staff',
+        status: user.isActive ? 'Active' : 'Inactive',
+        avatar: user.employee?.avatar || 'SE',
+        permissions: user.permissions || DEFAULT_PERMISSIONS,
+      });
+      setCurrentRole(user.role);
+      setIsAuthenticated(true);
+      setSessionCheckError(null);
+    };
+
+    const clearInvalidSession = () => {
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem('crm_token');
+      }
+      setAuthToken(null);
+      setIsAuthenticated(false);
+      setCurrentRole('');
+      setSessionCheckError(null);
+    };
+
+    // Always verify via /auth/me (supports both Bearer token and HttpOnly cookie-only sessions)
+    let meRes = await apiRequest('/auth/me');
+
+    // Retry once on transient network/timeout/5xx errors before surfacing a recoverable error
+    const isTransient = (res) =>
+      !res?.success &&
+      (res?.status === 0 || res?.status === 429 || (typeof res?.status === 'number' && res.status >= 500));
+
+    if (isTransient(meRes)) {
+      await new Promise((r) => setTimeout(r, 1500));
+      meRes = await apiRequest('/auth/me');
+    }
+
+    if (meRes?.success && meRes.data) {
+      applyAuthenticatedUser(meRes.data);
+    } else if (meRes?.status === 401 || meRes?.status === 403) {
+      // Genuine auth failure: invalid, expired, logged-out, or deactivated account
+      clearInvalidSession();
+    } else if (storedToken) {
+      // Temporary server/DB/network outage — KEEP storedToken intact so user isn't logged out
+      setSessionCheckError(
+        meRes?.message || 'Unable to reach the server to verify your session. Your login is preserved.'
+      );
+      setIsAuthenticated(false);
+    } else {
+      // No stored token and cookie check couldn't complete
+      setIsAuthenticated(false);
+      setSessionCheckError(null);
+    }
+
+    setIsLoadingAuth(false);
   }, []);
+
+  useEffect(() => {
+    verifySession();
+  }, [verifySession]);
 
   // When authenticated, load all database collections
   useEffect(() => {
@@ -621,20 +686,23 @@ export function CrmProvider({ children }) {
     }
   }, [isAuthenticated, fetchAllData]);
 
-  // Login Handler (Real Database Authentication)
+  // Login Handler (Real Database Authentication — IP/Device/Browser captured server-side; no GPS)
   const login = async (credential, password, mode) => {
     const trimmed = (credential || '').trim();
+
     const payload = mode === 'EMPLOYEE'
       ? { userId: trimmed, password }
       : mode === 'ADMIN'
       ? { email: trimmed, password }
       : { email: trimmed, userId: trimmed, password };
 
-    const res = await apiRequest('/auth/login', 'POST', payload);
+    const res = await apiRequest('/auth/login', 'POST', payload, {}, { skipAuth: true });
     if (res?.success && res.data) {
       const { token, user } = res.data;
-      localStorage.setItem('crm_token', token);
-      setAuthToken(token);
+      if (typeof window !== 'undefined' && token) {
+        localStorage.setItem('crm_token', token);
+      }
+      setAuthToken(token || null);
       setCurrentUser({
         id: user.employee?.employeeCode || user.employee?.id || user.id,
         realId: user.employee?.id || user.id,
@@ -649,20 +717,60 @@ export function CrmProvider({ children }) {
         permissions: user.permissions || DEFAULT_PERMISSIONS,
       });
       setCurrentRole(user.role);
+      setSessionCheckError(null);
       setIsAuthenticated(true);
       return { success: true };
     }
 
-    return { success: false, message: res?.message || res?.error?.message || 'Login failed. Please check credentials.' };
+    return {
+      success: false,
+      message: res?.error?.message || res?.message || 'Login failed. Please check credentials.',
+    };
   };
 
-  // Logout Handler
+  // Logout Handler (Records Logout Timestamp/IP/Device, Invalidates Server Session, Clears Client State; no GPS)
   const logout = async () => {
-    await apiRequest('/auth/logout', 'POST');
-    localStorage.removeItem('crm_token');
-    setAuthToken(null);
-    setIsAuthenticated(false);
-    router.push('/');
+    setIsLoggingOut(true);
+    try {
+      await apiRequest('/auth/logout', 'POST', {}, {}, { timeoutMs: 12000 });
+    } catch (err) {
+      console.warn('[Logout API warning]:', err);
+    } finally {
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem('crm_token');
+      }
+      setAuthToken(null);
+      setIsAuthenticated(false);
+      setSessionCheckError(null);
+      setCurrentRole('');
+      setCurrentUser({
+        id: '',
+        realId: '',
+        userId: '',
+        name: '',
+        email: '',
+        role: '',
+        department: '',
+        designation: '',
+        status: 'Active',
+        avatar: 'SE',
+        permissions: DEFAULT_PERMISSIONS,
+      });
+      setEmployees([]);
+      setAttendance([]);
+      setLeaves([]);
+      setTasks([]);
+      setRecurringTasks([]);
+      setLeads([]);
+      setProducts([]);
+      setNotifications([]);
+      setMessages([]);
+      setGroups([]);
+      setAuditLogs([]);
+      setCheckedIn(false);
+      setIsLoggingOut(false);
+      router.push('/');
+    }
   };
 
   // Switch User (Prototype / Testing Persona Selector)
@@ -720,7 +828,7 @@ export function CrmProvider({ children }) {
     }
     return {
       success: false,
-      error: res?.error || res?.message || 'Failed to create team member. Server error occurred.',
+      error: res?.error?.message || res?.message || 'Failed to create team member. Server error occurred.',
     };
   };
 
@@ -762,38 +870,19 @@ export function CrmProvider({ children }) {
     const emp = employees.find((e) => e.id === empId || e.realId === empId || e.userId === empId);
     const realId = emp?.realId || empId;
 
-    if (emp?.password) {
-      return {
-        hasPasswordSet: true,
-        password: emp.password,
-        maskedPassword: '••••••••',
-      };
-    }
-
     try {
       const res = await apiRequest(`/employees/${realId}/password`);
-      if (res?.success && res?.data?.password) {
+      if (res?.success && res?.data) {
         return res.data;
       }
     } catch (err) {
       console.warn('[getEmployeePassword API error]:', err);
     }
 
-    const defaultPasswords = {
-      'admin': 'admin123',
-      'EMP-101': 'admin123',
-      'shailendra.p': 'admin123',
-      'rajesh.s': 'Sales@123',
-      'EMP-102': 'Sales@123',
-      'priya.d': 'Site@123',
-      'EMP-103': 'Site@123',
-      'anita.d': 'Ops@123',
-      'EMP-104': 'Ops@123',
-    };
-    const pwd = defaultPasswords[emp?.userId] || defaultPasswords[emp?.id] || defaultPasswords[empId] || 'Employee@123';
     return {
-      hasPasswordSet: true,
-      password: pwd,
+      hasPasswordSet: Boolean(emp?.user?.id || emp?.userId),
+      isSecured: true,
+      password: null,
       maskedPassword: '••••••••',
     };
   };
@@ -806,7 +895,7 @@ export function CrmProvider({ children }) {
     if (!res?.success) {
       return {
         success: false,
-        error: res?.error || res?.message || 'Failed to update team member. Server error occurred.',
+        error: res?.error?.message || res?.message || 'Failed to update team member. Server error occurred.',
       };
     }
 
@@ -858,20 +947,28 @@ export function CrmProvider({ children }) {
     const emp = employees.find((e) => e.id === empId);
     const realId = emp?.realId || empId;
 
-    await apiRequest(`/employees/${realId}/status`, 'PATCH', { active: false });
-    setEmployees((prev) =>
-      prev.map((e) => (e.id === empId ? { ...e, status: 'Inactive' } : e))
-    );
+    const res = await apiRequest(`/employees/${realId}/status`, 'PATCH', { status: 'Inactive' });
+    if (res?.success) {
+      setEmployees((prev) =>
+        prev.map((e) => (e.id === empId ? { ...e, status: 'Inactive' } : e))
+      );
+      return { success: true };
+    }
+    return { success: false, error: res?.error?.message || res?.message || 'Failed to deactivate employee.' };
   };
 
   const reactivateEmployee = async (empId) => {
     const emp = employees.find((e) => e.id === empId);
     const realId = emp?.realId || empId;
 
-    await apiRequest(`/employees/${realId}/status`, 'PATCH', { active: true });
-    setEmployees((prev) =>
-      prev.map((e) => (e.id === empId ? { ...e, status: 'Active' } : e))
-    );
+    const res = await apiRequest(`/employees/${realId}/status`, 'PATCH', { status: 'Active' });
+    if (res?.success) {
+      setEmployees((prev) =>
+        prev.map((e) => (e.id === empId ? { ...e, status: 'Active' } : e))
+      );
+      return { success: true };
+    }
+    return { success: false, error: res?.error?.message || res?.message || 'Failed to reactivate employee.' };
   };
 
   const updateEmployeePermissions = async (empId, newPermissions) => {
@@ -925,37 +1022,32 @@ export function CrmProvider({ children }) {
   );
 
   const checkIn = async () => {
-    if (isSubmittingAttendance) return;
+    if (isSubmittingAttendance) return { success: false, message: 'Attendance request already in progress.' };
     setIsSubmittingAttendance(true);
     try {
-      // Collect GPS if the employee's verification method requires it
-      const myEmployee = employees.find(
-        (e) => e.id === currentUser?.realId || e.userId === currentUser?.id || e.email === currentUser?.email
-      );
-      const verificationMethod = myEmployee?.attendanceVerification || 'NONE';
-      let gpsParams = {};
-      if (verificationMethod === 'MOBILE_GPS' || verificationMethod === 'HYBRID') {
-        const gpsResult = await requestGPSLocation(8000);
-        gpsParams = buildGPSBodyParams(gpsResult);
-      }
-
-      const res = await apiRequest('/attendance/check-in', 'POST', { source: 'CRM Web', ...gpsParams });
+      // IP, device type, OS, and browser are captured server-side from trusted headers (no GPS).
+      const res = await apiRequest('/attendance/check-in', 'POST', { source: 'CRM Web' });
       if (res?.success && res.data) {
         const normalized = normalizeAttendance(res.data);
         setAttendance((prev) => [normalized, ...prev.filter((a) => a.id !== normalized.id)]);
         setCheckedIn(true);
-      } else if (res?.message) {
-        alert(res.message);
+        return { success: true, data: normalized };
       }
+      const msg = res?.error?.message || res?.message || 'Failed to record check-in.';
+      alert(msg);
+      return { success: false, message: msg };
     } catch (err) {
       console.error('Check-in error:', err);
+      const msg = err?.message || 'Failed to record check-in.';
+      alert(msg);
+      return { success: false, message: msg };
     } finally {
       setIsSubmittingAttendance(false);
     }
   };
 
   const checkOut = async () => {
-    if (isSubmittingAttendance) return;
+    if (isSubmittingAttendance) return { success: false, message: 'Attendance request already in progress.' };
 
     // Check for incomplete tasks due today
     const todayStr = getOfficeTodayDateStr();
@@ -974,27 +1066,17 @@ export function CrmProvider({ children }) {
     if (myIncompleteTasksDueToday.length > 0) {
       setEndOfDayTasks(myIncompleteTasksDueToday);
       setIsEndOfDayModalOpen(true);
-      return;
+      return { success: false, requiresTaskCheck: true };
     }
 
     setIsSubmittingAttendance(true);
     try {
-      // Collect GPS if the employee's verification method requires it
-      const myEmployee = employees.find(
-        (e) => e.id === currentUser?.realId || e.userId === currentUser?.id || e.email === currentUser?.email
-      );
-      const verificationMethod = myEmployee?.attendanceVerification || 'NONE';
-      let gpsParams = {};
-      if (verificationMethod === 'MOBILE_GPS' || verificationMethod === 'HYBRID') {
-        const gpsResult = await requestGPSLocation(8000);
-        gpsParams = buildGPSBodyParams(gpsResult);
-      }
-
-      const res = await apiRequest('/attendance/check-out', 'POST', { ...gpsParams });
+      // IP, device type, OS, and browser are captured server-side from trusted headers (no GPS).
+      const res = await apiRequest('/attendance/check-out', 'POST', {});
       if (res?.requiresTaskCheck && res.data?.pendingTasks) {
         setEndOfDayTasks(res.data.pendingTasks.map(normalizeTask));
         setIsEndOfDayModalOpen(true);
-        return;
+        return { success: false, requiresTaskCheck: true };
       }
 
       if (res?.success && res.data) {
@@ -1003,11 +1085,16 @@ export function CrmProvider({ children }) {
         setAttendance((prev) =>
           prev.map((a) => (a.id === normalized.id ? normalized : a))
         );
-      } else if (res?.message) {
-        alert(res.message);
+        return { success: true, data: normalized };
       }
+      const msg = res?.error?.message || res?.message || 'Failed to record check-out.';
+      alert(msg);
+      return { success: false, message: msg };
     } catch (err) {
       console.error('Check-out error:', err);
+      const msg = err?.message || 'Failed to record check-out.';
+      alert(msg);
+      return { success: false, message: msg };
     } finally {
       setIsSubmittingAttendance(false);
     }
@@ -1023,68 +1110,33 @@ export function CrmProvider({ children }) {
   };
 
   const submitEndOfDayCheckOut = async (taskUpdates) => {
-    if (isSubmittingAttendance) return;
+    if (isSubmittingAttendance) return { success: false, message: 'Check-out already in progress.' };
     setIsSubmittingAttendance(true);
     try {
-      // 1. Update local tasks & send formatted messages to task assigners
-      for (const update of taskUpdates) {
-        const task = tasks.find((t) => t.id === update.taskId);
-        if (update.status === 'Completed') {
-          await updateTaskStatus(update.taskId, 'Completed');
-        } else if (update.status && update.status !== task?.status) {
-          await updateTaskStatus(update.taskId, update.status);
-        }
-
-        if (update.updateNote && update.updateNote.trim()) {
-          await addTaskComment(
-            update.taskId,
-            `[End-of-Day Check-Out Update]: ${update.updateNote}`
-          );
-
-          // Find assigner recipient
-          const assignerEmp = employees.find(
-            (e) =>
-              e.id === task?.assignedById ||
-              e.employeeCode === task?.assignedById ||
-              e.id === task?.assignedByEmployeeId ||
-              e.name === task?.assignedBy
-          );
-          const assignerRecipientId = assignerEmp?.id || task?.assignedById;
-          if (assignerRecipientId) {
-            const taskCodeDisplay = task?.taskCode ? ` (${task.taskCode})` : '';
-            const msgContent = `📋 End-of-Day Task Update\n\nTask: ${task?.title || 'Task'}${taskCodeDisplay}\nStatus: ${update.status || task?.status}\n\nUpdate:\n"${update.updateNote}"`;
-            await sendMessage(assignerRecipientId, msgContent);
-          }
-        }
-      }
-
-      // 2. Submit check-out with task updates to backend (also collect GPS)
-      const myEmp = employees.find(
-        (e) => e.id === currentUser?.realId || e.userId === currentUser?.id || e.email === currentUser?.email
-      );
-      const method = myEmp?.attendanceVerification || 'NONE';
-      let gpsP = {};
-      if (method === 'MOBILE_GPS' || method === 'HYBRID') {
-        const gR = await requestGPSLocation(8000);
-        gpsP = buildGPSBodyParams(gR);
-      }
-      const res = await apiRequest('/attendance/check-out', 'POST', { taskUpdates, ...gpsP });
+      // Submit task updates + check-out atomically in a single backend transaction (no GPS)
+      const res = await apiRequest('/attendance/check-out', 'POST', { taskUpdates });
       if (res?.success && res.data) {
         setCheckedIn(false);
         const normalized = normalizeAttendance(res.data);
         setAttendance((prev) =>
           prev.map((a) => (a.id === normalized.id ? normalized : a))
         );
-      } else {
-        setCheckedIn(false);
-        if (res?.message) alert(res.message);
+        setIsEndOfDayModalOpen(false);
+        setEndOfDayTasks([]);
+        // Refresh tasks/notifications/messages in background after atomic checkout succeeds
+        fetchAllData();
+        return { success: true, data: normalized };
       }
+      const msg = res?.error?.message || res?.message || 'Failed to complete check-out.';
+      alert(msg);
+      return { success: false, message: msg };
     } catch (err) {
       console.error('Submit EndOfDay CheckOut error:', err);
+      const msg = err?.message || 'Failed to complete check-out.';
+      alert(msg);
+      return { success: false, message: msg };
     } finally {
       setIsSubmittingAttendance(false);
-      setIsEndOfDayModalOpen(false);
-      setEndOfDayTasks([]);
     }
   };
 
@@ -1114,25 +1166,12 @@ export function CrmProvider({ children }) {
       setAttendance((prev) =>
         prev.map((a) => (a.id === recordId ? normalized : a))
       );
-      return res;
-    } else {
-      setAttendance((prev) =>
-        prev.map((a) =>
-          a.id === recordId
-            ? {
-                ...a,
-                status: newStatus,
-                originalStatus: a.originalStatus || a.status,
-                correctedBy: currentUser?.name || currentUser?.email || 'Administrator',
-                correctionReason: reason,
-                correctedAt: new Date().toISOString(),
-                isCorrected: true,
-              }
-            : a
-        )
-      );
-      return res;
+      return { success: true, data: normalized };
     }
+    return {
+      success: false,
+      message: res?.error?.message || res?.message || 'Failed to save attendance correction.',
+    };
   };
 
   // Admin-only: update per-employee attendance verification configuration
@@ -1794,32 +1833,206 @@ export function CrmProvider({ children }) {
   };
 
   // ----------------------------------------------------
+  // HOLIDAY CALENDAR (Admin CRUD, Read-Only for Employees)
+  // ----------------------------------------------------
+  const fetchHolidays = useCallback(async () => {
+    const res = await apiRequest('/settings/holidays');
+    if (res?.success && Array.isArray(res.data)) {
+      const normalized = parseHolidayCalendar(res.data);
+      setHolidays(normalized);
+      return normalized;
+    }
+    return holidays;
+  }, [holidays]);
+
+  const addHoliday = async ({ date, name }) => {
+    const res = await apiRequest('/settings/holidays', 'POST', { date, name });
+    if (res?.success && Array.isArray(res.data?.holidays)) {
+      setHolidays(parseHolidayCalendar(res.data.holidays));
+      return { success: true, data: res.data.holiday };
+    }
+    return {
+      success: false,
+      message: res?.error?.message || res?.message || 'Failed to add holiday.',
+    };
+  };
+
+  const updateHoliday = async (id, { date, name }) => {
+    const res = await apiRequest(`/settings/holidays/${encodeURIComponent(id)}`, 'PUT', { date, name });
+    if (res?.success && Array.isArray(res.data?.holidays)) {
+      setHolidays(parseHolidayCalendar(res.data.holidays));
+      return { success: true, data: res.data.holiday };
+    }
+    return {
+      success: false,
+      message: res?.error?.message || res?.message || 'Failed to update holiday.',
+    };
+  };
+
+  const deleteHoliday = async (id) => {
+    const res = await apiRequest(`/settings/holidays/${encodeURIComponent(id)}`, 'DELETE');
+    if (res?.success && Array.isArray(res.data?.holidays)) {
+      setHolidays(parseHolidayCalendar(res.data.holidays));
+      return { success: true };
+    }
+    return {
+      success: false,
+      message: res?.error?.message || res?.message || 'Failed to delete holiday.',
+    };
+  };
+
+  // ----------------------------------------------------
   // REPORTS & PAYROLL
   // ----------------------------------------------------
   const generateMonthlyPayrollData = (month, year, filterDept = 'ALL', filterEmpId = 'ALL') => {
-    const workingDays = systemSettings.workingDaysPerMonth || 26;
+    const monthNames = [
+      'january', 'february', 'march', 'april', 'may', 'june',
+      'july', 'august', 'september', 'october', 'november', 'december',
+    ];
+    const todayStr = getOfficeTodayDateStr(); // YYYY-MM-DD in IST
+    const [curY, curM, curD] = todayStr.split('-').map(Number);
+
+    const targetYear = parseInt(year, 10) || curY;
+    let monthIdx = curM - 1;
+    if (typeof month === 'string') {
+      const idx = monthNames.indexOf(month.trim().toLowerCase());
+      if (idx !== -1) monthIdx = idx;
+      else if (!isNaN(parseInt(month, 10))) monthIdx = Math.max(0, Math.min(11, parseInt(month, 10) - 1));
+    } else if (typeof month === 'number') {
+      monthIdx = Math.max(0, Math.min(11, month - 1));
+    }
+    const monthNum = monthIdx + 1;
+    const monthPrefix = `${targetYear}-${String(monthNum).padStart(2, '0')}`;
+    const monthStats = getMonthHolidayStats(targetYear, monthIdx, holidays);
+    const totalDaysInMonth = monthStats.totalDaysInMonth;
+
+    const isFutureMonth = targetYear > curY || (targetYear === curY && monthNum > curM);
+    const isCurrentMonth = targetYear === curY && monthNum === curM;
+    const lastElapsedDay = isFutureMonth ? 0 : isCurrentMonth ? curD : totalDaysInMonth;
+    let elapsedWorkingDays = 0;
+    for (let d = 1; d <= lastElapsedDay; d++) {
+      const key = new Date(Date.UTC(targetYear, monthIdx, d)).toISOString().split('T')[0];
+      if (!monthStats.uniqueOffDays.has(key)) elapsedWorkingDays++;
+    }
+
+    const monthStart = new Date(Date.UTC(targetYear, monthIdx, 1));
+    const monthEnd = new Date(Date.UTC(targetYear, monthIdx, totalDaysInMonth));
+
+    const collectOverlapWorkingDateKeys = (startStr, endStr, holidayDateSet) => {
+      if (!startStr || !endStr) return [];
+      const s = new Date(`${startStr.split('T')[0]}T00:00:00Z`);
+      const e = new Date(`${endStr.split('T')[0]}T00:00:00Z`);
+      if (isNaN(s.getTime()) || isNaN(e.getTime())) return [];
+      const lo = s.getTime() > monthStart.getTime() ? s : monthStart;
+      const hi = e.getTime() < monthEnd.getTime() ? e : monthEnd;
+      if (hi.getTime() < lo.getTime()) return [];
+      const keys = [];
+      const cur = new Date(lo);
+      while (cur.getTime() <= hi.getTime()) {
+        const key = cur.toISOString().split('T')[0];
+        if (cur.getUTCDay() !== 0 && !holidayDateSet.has(key)) keys.push(key);
+        cur.setUTCDate(cur.getUTCDate() + 1);
+      }
+      return keys;
+    };
 
     let targetEmployees = employees.filter((e) => e.status === 'Active');
     if (filterDept !== 'ALL') {
       targetEmployees = targetEmployees.filter((e) => e.department === filterDept);
     }
     if (filterEmpId !== 'ALL') {
-      targetEmployees = targetEmployees.filter((e) => e.id === filterEmpId);
+      targetEmployees = targetEmployees.filter((e) => e.id === filterEmpId || e.realId === filterEmpId);
     }
 
     return targetEmployees.map((emp) => {
-      const empAtt = attendance.filter((a) => a.employeeId === emp.id);
+      const empAtt = attendance.filter(
+        (a) =>
+          (a.employeeId === emp.id || a.employeeRealId === emp.realId) &&
+          typeof a.date === 'string' &&
+          a.date.startsWith(monthPrefix)
+      );
       const presentDays = empAtt.filter((a) => a.status === 'Present').length;
-      const lateDays = empAtt.filter((a) => a.status === 'Late' || a.isLate).length;
-      const leaveDays = leaves
-        .filter((l) => l.employeeId === emp.id && l.status === 'Approved')
-        .reduce((acc, l) => acc + (l.totalDays || 0), 0);
+      const lateDays = empAtt.filter((a) => a.status === 'Late').length;
       const halfDays = empAtt.filter((a) => a.status === 'Half Day').length;
-      const absentDays = Math.max(0, workingDays - presentDays - lateDays - leaveDays);
-      const totalLateMinutes = empAtt
-        .filter((a) => a.isLate)
-        .reduce((acc, a) => acc + (a.lateMinutes || 0), 0);
-      const totalHours = (presentDays + lateDays) * 8.5;
+
+      const holidayWorkedDays = empAtt.filter((a) => {
+        const key = normalizeDateKey(a.date);
+        const hasCheckIn = Boolean(a.checkIn && a.checkIn !== '-');
+        return Boolean(key && monthStats.holidayDateSet.has(key) && hasCheckIn);
+      }).length;
+
+      const holidayDates = new Set(monthStats.holidayDateSet);
+      for (const a of empAtt) {
+        if (a.status === 'Holiday') {
+          const key = normalizeDateKey(a.date);
+          if (key) holidayDates.add(key);
+        }
+      }
+      const holidayCount = holidayDates.size;
+
+      const extraWeeklyOffDates = new Set();
+      for (const a of empAtt) {
+        if (a.status === 'Weekly Off') {
+          const key = normalizeDateKey(a.date);
+          if (key && !monthStats.sundayDates.has(key) && !holidayDates.has(key)) {
+            extraWeeklyOffDates.add(key);
+          }
+        }
+      }
+      let sundayOverlapsCount = 0;
+      for (const sDate of monthStats.sundayDates) {
+        if (holidayDates.has(sDate)) sundayOverlapsCount++;
+      }
+      const weeklyOffs = (monthStats.totalSundays - sundayOverlapsCount) + extraWeeklyOffDates.size;
+
+      const allOffDates = new Set([...monthStats.sundayDates, ...holidayDates, ...extraWeeklyOffDates]);
+
+      // SAFEGUARD: Count ONLY explicit Absent records on working days (never mark holidays/Sundays absent)
+      const absentDays = empAtt.filter((a) => {
+        if (a.status !== 'Absent') return false;
+        const key = normalizeDateKey(a.date);
+        return Boolean(key && !allOffDates.has(key));
+      }).length;
+
+      const leaveAttDateKeys = new Set();
+      for (const a of empAtt) {
+        if (a.status === 'On Leave') {
+          const key = normalizeDateKey(a.date);
+          if (key && !allOffDates.has(key)) leaveAttDateKeys.add(key);
+        }
+      }
+
+      const approvedLeaveDateKeys = new Set();
+      leaves
+        .filter((l) => (l.employeeId === emp.id || l.employeeRealId === emp.realId) && l.status === 'Approved')
+        .forEach((l) => {
+          collectOverlapWorkingDateKeys(l.startDate, l.endDate, holidayDates).forEach((k) =>
+            approvedLeaveDateKeys.add(k)
+          );
+        });
+      const leaveDays = Math.max(leaveAttDateKeys.size, approvedLeaveDateKeys.size);
+
+      const missingCheckOutDays = empAtt.filter(
+        (a) => a.checkIn && a.checkIn !== '-' && (a.checkOut === '-' || String(a.checkOut).startsWith('Auto-Closed'))
+      ).length;
+
+      const accountedWorkingDates = new Set(approvedLeaveDateKeys);
+      for (const a of empAtt) {
+        const key = normalizeDateKey(a.date);
+        if (!key || allOffDates.has(key)) continue;
+        if (['Present', 'Late', 'Half Day', 'Absent', 'On Leave'].includes(a.status)) {
+          accountedWorkingDates.add(key);
+        }
+      }
+      const unrecordedDays = Math.max(0, elapsedWorkingDays - accountedWorkingDates.size);
+
+      const totalLateMinutes = empAtt.reduce((acc, a) => acc + (a.lateMinutes || 0), 0);
+      const totalMinutes = empAtt.reduce((acc, a) => {
+        if (typeof a.workingMinutes === 'number' && a.workingMinutes > 0) return acc + a.workingMinutes;
+        const m = typeof a.workingHours === 'string' ? a.workingHours.match(/^([\d.]+)\s*hrs?$/i) : null;
+        return m ? acc + Math.round(parseFloat(m[1]) * 60) : acc;
+      }, 0);
+      const totalHours = totalMinutes / 60;
 
       return {
         employeeId: emp.id,
@@ -1827,21 +2040,32 @@ export function CrmProvider({ children }) {
         employeeName: emp.name,
         department: emp.department,
         designation: emp.designation,
-        workingDays,
-        presentDays: Math.min(workingDays, presentDays),
-        absentDays,
-        leaveDays,
-        halfDays,
+        workingDays: Math.max(0, totalDaysInMonth - allOffDates.size),
+        presentDays,
         lateDays,
+        halfDays,
+        leaveDays,
+        holidays: holidayCount,
+        holidayWorkedDays,
+        holidaySundayOverlapCount: sundayOverlapsCount,
+        absentDays,
+        unrecordedDays,
+        missingCheckOutDays,
         totalLateMinutes,
         totalHours: `${totalHours.toFixed(1)} hrs`,
-        weeklyOffs: 4,
+        weeklyOffs,
       };
     });
   };
 
-  const exportPayrollReportCSV = (month, year) => {
-    const data = generateMonthlyPayrollData(month, year);
+  const escapeCsvCell = (val) => {
+    const str = val === null || val === undefined ? '' : String(val);
+    const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  };
+
+  const exportPayrollReportCSV = (month, year, filterDept = 'ALL', filterEmpId = 'ALL') => {
+    const data = generateMonthlyPayrollData(month, year, filterDept, filterEmpId);
     const headers = [
       'Team Member ID',
       'Team Member Name',
@@ -1849,39 +2073,47 @@ export function CrmProvider({ children }) {
       'Designation',
       'Working Days',
       'Present Days',
-      'Absent Days',
-      'Leave Days',
       'Late Days',
+      'Half Days',
+      'Leave Days',
+      'Holidays',
+      'Weekly Offs (Sundays)',
+      'Absent (Explicit)',
+      'Unrecorded Days',
+      'Missing Check-Out',
       'Total Late (Mins)',
       'Total Working Hours',
-      'Weekly Offs',
     ];
 
     const rows = data.map((d) => [
-      d.employeeId,
-      `"${d.employeeName}"`,
-      `"${d.department}"`,
-      `"${d.designation}"`,
+      escapeCsvCell(d.employeeId),
+      escapeCsvCell(d.employeeName),
+      escapeCsvCell(d.department),
+      escapeCsvCell(d.designation),
       d.workingDays,
       d.presentDays,
-      d.absentDays,
-      d.leaveDays,
       d.lateDays,
-      d.totalLateMinutes,
-      `"${d.totalHours}"`,
+      d.halfDays,
+      d.leaveDays,
+      d.holidays,
       d.weeklyOffs,
+      d.absentDays,
+      d.unrecordedDays,
+      d.missingCheckOutDays,
+      d.totalLateMinutes,
+      escapeCsvCell(d.totalHours),
     ]);
 
-    const csvContent =
-      'data:text/csv;charset=utf-8,' +
-      [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const csvString = [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
+    const blob = new Blob([csvString], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `Swaati_Enterprises_Payroll_Report_${month}_${year}.csv`);
+    link.setAttribute('href', url);
+    link.setAttribute('download', `Swaati_Enterprises_Attendance_Report_${month}_${year}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const exportLeadsReportCSV = (leadsToExport) => {
@@ -1946,22 +2178,42 @@ export function CrmProvider({ children }) {
     document.body.removeChild(link);
   };
 
+  const getLoginLogoutActivity = useCallback(async (employeeId = null) => {
+    if (currentRole !== 'ADMIN') return [];
+    const query = employeeId ? `?employeeId=${encodeURIComponent(employeeId)}` : '';
+    const res = await apiRequest(`/audit/login-activity${query}`);
+    if (res?.success && Array.isArray(res.data)) {
+      return res.data;
+    }
+    return [];
+  }, [currentRole]);
+
   const getEmployeeActivityLogs = async (empId) => {
     if (currentRole !== 'ADMIN') return [];
-    const emp = employees.find((e) => e.id === empId);
+    const emp = employees.find((e) => e.id === empId || e.realId === empId);
     const realId = emp?.realId || empId;
     const res = await apiRequest(`/employees/${realId}/activity`);
     if (res?.success && Array.isArray(res.data)) {
-      return res.data.map((log) => ({
-        id: log.id,
-        action: log.action,
-        entityType: log.entityType,
-        entityId: log.entityId,
-        metadata: log.metadata,
-        performedBy: log.user?.employee?.name || log.user?.email || 'System / Staff',
-        time: log.createdAt ? new Date(log.createdAt).toLocaleString() : 'Recent',
-        createdAt: log.createdAt,
-      }));
+      return res.data.map((log) => {
+        let parsedMeta = log.metadata;
+        if (typeof log.metadata === 'string') {
+          try {
+            parsedMeta = JSON.parse(log.metadata);
+          } catch {
+            parsedMeta = log.metadata;
+          }
+        }
+        return {
+          id: log.id,
+          action: log.action,
+          entityType: log.entityType,
+          entityId: log.entityId,
+          metadata: parsedMeta,
+          performedBy: log.user?.employee?.name || log.user?.email || 'System / Staff',
+          time: log.createdAt ? formatDateTimeIST(log.createdAt) : 'Recent',
+          createdAt: log.createdAt,
+        };
+      });
     }
     return [];
   };
@@ -2058,6 +2310,9 @@ export function CrmProvider({ children }) {
         currentRole,
         isAuthenticated,
         isLoadingAuth,
+        sessionCheckError,
+        retryAuthCheck: verifySession,
+        isLoggingOut,
         login,
         logout,
         switchUser,
@@ -2083,6 +2338,7 @@ export function CrmProvider({ children }) {
         getEmployeeKycSignedUrls,
         deleteEmployeeDocument,
         getEmployeeActivityLogs,
+        getLoginLogoutActivity,
         getEmployeePassword,
         updateEmployee,
         deactivateEmployee,
@@ -2152,6 +2408,11 @@ export function CrmProvider({ children }) {
 
         systemSettings,
         updateSystemSettings,
+        holidays,
+        fetchHolidays,
+        addHoliday,
+        updateHoliday,
+        deleteHoliday,
         auditLogs,
 
         // Reports
